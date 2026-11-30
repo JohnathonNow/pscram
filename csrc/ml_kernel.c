@@ -9,7 +9,9 @@
 #include "ml_sequence.h"
 #include "ml_stream.h"
 #include "ml_logging.h"
+#ifndef __EMSCRIPTEN__
 #include "ml_socket.h"
+#endif
 #include "ml_cbor.h"
 #include "ml_json.h"
 #include "ml_uuid.h"
@@ -22,9 +24,13 @@
 #include "ml_io.h"
 #include "ml_log.h"
 #include "ml_db.h"
+#ifndef __EMSCRIPTEN__
 #include "ml_jobs.h"
 #include "ml_service.h"
 #include "ml_ai.h"
+#else
+extern void ml_wasm_disabled_modules_init(stringmap_t *Globals);
+#endif
 #include "stringmap.h"
 
 #include <stdio.h>
@@ -854,7 +860,9 @@ void mlk_init(const char *exec_name) {
     ml_logging_init(MLGlobals);
     ml_stream_init(MLGlobals);
     ml_file_init(MLGlobals);
+#ifndef __EMSCRIPTEN__
     ml_socket_init(MLGlobals);
+#endif
     ml_cbor_init(MLGlobals);
     ml_json_init(MLGlobals);
     ml_uuid_init(MLGlobals);
@@ -905,12 +913,30 @@ void mlk_init(const char *exec_name) {
     ml_io_init(MLGlobals);
     ml_log_init(MLGlobals);
     ml_db_init(MLGlobals);
+#ifndef __EMSCRIPTEN__
     ml_jobs_init(MLGlobals);
     ml_service_init(MLGlobals);
     ml_ai_init(MLGlobals);
+#else
+    ml_wasm_disabled_modules_init(MLGlobals);
+#endif
 
     g_compiler = ml_compiler2((ml_getter_t)ml_stringmap_global_get, MLGlobals, 1);
     g_parser = ml_parser(NULL, NULL);
+}
+
+void *mlk_create_compiler(void) {
+    return (void *)ml_compiler2((ml_getter_t)ml_stringmap_global_get, MLGlobals, 1);
+}
+
+void *mlk_create_parser(void) {
+    return (void *)ml_parser(NULL, NULL);
+}
+
+void mlk_use_session(void *compiler, void *parser) {
+    g_compiler = (ml_compiler_t *)compiler;
+    g_parser = (ml_parser_t *)parser;
+    g_last_value = MLNil;
 }
 
 static void mlk_emit_error(ml_value_t *Err, mlk_error_cb error_cb, void *ctx) {

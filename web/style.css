@@ -5003,3 +5003,41 @@ html[data-theme="light"] .cluster-hint {
   opacity: 0.45;
   pointer-events: none;
 }
+
+/* Static WASM Demo Badge & Reset Button */
+.demo-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  background: rgba(34, 211, 238, 0.12);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--accent-cyan);
+}
+.demo-mode-label {
+  font-weight: 600;
+}
+.demo-reset-btn {
+  border: 1px solid rgba(34, 211, 238, 0.4);
+  background: transparent;
+  color: var(--accent-cyan);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+.demo-reset-btn:hover {
+  background: rgba(34, 211, 238, 0.22);
+}
+html.wasm-demo-mode .ct-agy,
+html.wasm-demo-mode .fix-agy-btn,
+html.wasm-demo-mode #ftb-debug,
+html.wasm-demo-mode #ftb-service,
+html.wasm-demo-mode #ftb-agy,
+html.wasm-demo-mode #btn-file-params-debug {
+  display: none !important;
+}

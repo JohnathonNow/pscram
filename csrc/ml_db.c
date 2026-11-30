@@ -3,7 +3,11 @@
 #include "ml_types.h"
 #include "ml_sequence.h"
 
+#ifdef __EMSCRIPTEN__
+#include <sqlite3.h>
+#else
 #include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -95,6 +99,37 @@ static ml_sqlite_api_t g_sql = {0};
 
 static int mldb_load_sqlite(char *ErrBuf, size_t ErrCap) {
     if (g_sql.loaded) return 0;
+#ifdef __EMSCRIPTEN__
+    (void)ErrBuf;
+    (void)ErrCap;
+    g_sql.open_v2 = (fn_sqlite3_open_v2)sqlite3_open_v2;
+    g_sql.close_v2 = (fn_sqlite3_close_v2)sqlite3_close_v2;
+    g_sql.errmsg = (fn_sqlite3_errmsg)sqlite3_errmsg;
+    g_sql.busy_timeout = (fn_sqlite3_busy_timeout)sqlite3_busy_timeout;
+    g_sql.exec = (fn_sqlite3_exec)sqlite3_exec;
+    g_sql.free_fn = (fn_sqlite3_free)sqlite3_free;
+    g_sql.changes = (fn_sqlite3_changes)sqlite3_changes;
+    g_sql.last_insert_rowid = (fn_sqlite3_last_insert_rowid)sqlite3_last_insert_rowid;
+    g_sql.prepare_v2 = (fn_sqlite3_prepare_v2)sqlite3_prepare_v2;
+    g_sql.finalize = (fn_sqlite3_finalize)sqlite3_finalize;
+    g_sql.step = (fn_sqlite3_step)sqlite3_step;
+    g_sql.column_count = (fn_sqlite3_column_count)sqlite3_column_count;
+    g_sql.column_name = (fn_sqlite3_column_name)sqlite3_column_name;
+    g_sql.column_type = (fn_sqlite3_column_type)sqlite3_column_type;
+    g_sql.column_int64 = (fn_sqlite3_column_int64)sqlite3_column_int64;
+    g_sql.column_double = (fn_sqlite3_column_double)sqlite3_column_double;
+    g_sql.column_text = (fn_sqlite3_column_text)sqlite3_column_text;
+    g_sql.column_blob = (fn_sqlite3_column_blob)sqlite3_column_blob;
+    g_sql.column_bytes = (fn_sqlite3_column_bytes)sqlite3_column_bytes;
+    g_sql.bind_null = (fn_sqlite3_bind_null)sqlite3_bind_null;
+    g_sql.bind_int64 = (fn_sqlite3_bind_int64)sqlite3_bind_int64;
+    g_sql.bind_double = (fn_sqlite3_bind_double)sqlite3_bind_double;
+    g_sql.bind_text = (fn_sqlite3_bind_text)sqlite3_bind_text;
+    g_sql.bind_blob = (fn_sqlite3_bind_blob)sqlite3_bind_blob;
+    g_sql.bind_parameter_index = (fn_sqlite3_bind_parameter_index)sqlite3_bind_parameter_index;
+    g_sql.loaded = 1;
+    return 0;
+#else
     void *H = dlopen("libsqlite3.so.0", RTLD_LAZY | RTLD_LOCAL);
     if (!H) H = dlopen("libsqlite3.so", RTLD_LAZY | RTLD_LOCAL);
     if (!H) {
@@ -144,6 +179,7 @@ static int mldb_load_sqlite(char *ErrBuf, size_t ErrCap) {
 
     g_sql.loaded = 1;
     return 0;
+#endif
 }
 
 static int mldb_mkdir_p_parent(const char *Path) {

@@ -308,6 +308,10 @@ export function initScriptTools() {
     const tab = activeTab();
     if (!tab || !tab.path) return;
     if (tab.dirty) await saveActiveTab();
+    if (window.__MLNB_WASM_DEMO__ && window.MlnbDemo) {
+      window.MlnbDemo.openStandaloneUiWindow(tab.path);
+      return;
+    }
     window.open(`/ui/${encodeURI(tab.path)}`, "_blank", "noopener");
   };
 

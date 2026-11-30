@@ -253,7 +253,49 @@ window.MlnbAuth = {
   refreshPermissions,
 };
 
+function isWasmDemo() {
+  return typeof window !== "undefined" && !!window.__MLNB_WASM_DEMO__;
+}
+
+let demoBackendPromise = null;
+async function getDemoBackend() {
+  if (!isWasmDemo()) return null;
+  if (window.MlnbDemo) return window.MlnbDemo;
+  if (!demoBackendPromise) {
+    demoBackendPromise = import("../wasm/demo_backend.js").then((m) => m.demoBackend);
+  }
+  return demoBackendPromise;
+}
+
+function applyDemoModeGating() {
+  if (!isWasmDemo()) return;
+  document.documentElement.classList.add("wasm-demo-mode");
+  const demoPill = document.getElementById("demo-mode-pill");
+  if (demoPill) demoPill.classList.remove("hidden");
+  // Strictly hide features that require a native host server / OS processes
+  const serverOnlyIds = [
+    "btn-open-jobs",
+    "btn-open-schedules",
+    "btn-open-secrets",
+    "btn-open-permissions",
+    "btn-toggle-debug",
+    "ftb-debug",
+    "ftb-service",
+    "ftb-agy",
+  ];
+  for (const id of serverOnlyIds) {
+    document.getElementById(id)?.classList.add("hidden");
+  }
+}
+
 async function authFetch(url, opts = {}, retryOn401 = true) {
+  if (isWasmDemo()) {
+    const s = String(url || "");
+    if (s.startsWith("/api/") || s === "/invoke" || s.startsWith("/invoke/") || s.startsWith("/ui/")) {
+      const backend = await getDemoBackend();
+      if (backend) return backend.handleFetch(s, opts);
+    }
+  }
   const headers = { ...(opts.headers || {}) };
   if (authState.required) {
     const tok = await getFreshAccessToken();
@@ -397,4 +439,7 @@ export {
   hasCap,
   refreshPermissions,
   applyCapabilityGating,
+  isWasmDemo,
+  getDemoBackend,
+  applyDemoModeGating,
 };
