@@ -1000,6 +1000,14 @@ void mlk_eval(
         State->Done = 0;
 
         ml_command_evaluate((ml_state_t *)State, g_parser, g_compiler);
+#ifdef ML_TRAMPOLINE
+        {
+            ml_scheduler_t *Scheduler = ml_context_get_static(MLRootContext, ML_SCHEDULER_INDEX);
+            while (!State->Done && Scheduler && Scheduler->fill(Scheduler)) {
+                Scheduler->run(Scheduler);
+            }
+        }
+#endif
 
         if (!State->Done || State->Value == MLEndOfInput) {
             break;
@@ -1254,6 +1262,14 @@ void mlk_call_function(
     State->Done = 0;
 
     ml_call((ml_state_t *)State, fn, (int)argc, ml_args);
+#ifdef ML_TRAMPOLINE
+    {
+        ml_scheduler_t *Scheduler = ml_context_get_static(MLRootContext, ML_SCHEDULER_INDEX);
+        while (!State->Done && Scheduler && Scheduler->fill(Scheduler)) {
+            Scheduler->run(Scheduler);
+        }
+    }
+#endif
 
     if (!State->Done || !State->Value) {
         g_last_value = MLNil;

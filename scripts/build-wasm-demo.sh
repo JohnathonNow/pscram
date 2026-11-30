@@ -31,6 +31,8 @@ COMMON_CFLAGS=(
   -O2
   -DWasm
   -D_GNU_SOURCE
+  -DML_TRAMPOLINE
+  -DML_SCHEDULER
   -DML_UUID
   -DML_MINIJS
   -DML_MODULES
@@ -53,6 +55,15 @@ COMMON_CFLAGS=(
   -Wno-switch
   -Wno-format
 )
+
+# Invalidate cached objects if compiler flags changed
+FLAGS_STAMP="$BUILD_DIR/.cflags.stamp"
+FLAGS_SIG="${COMMON_CFLAGS[*]}"
+if [ ! -f "$FLAGS_STAMP" ] || [ "$(cat "$FLAGS_STAMP")" != "$FLAGS_SIG" ]; then
+  rm -rf "$OBJ_DIR" "$INIT_DIR"
+  mkdir -p "$OBJ_DIR" "$INIT_DIR"
+  printf '%s' "$FLAGS_SIG" > "$FLAGS_STAMP"
+fi
 
 ML_MODS=(
   ml_base16

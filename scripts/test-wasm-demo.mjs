@@ -64,6 +64,21 @@ assert.equal(ev1.ok, true, JSON.stringify(ev1));
 assert.equal(ev1.stdout, "hello wasm 42\n");
 assert.equal(ev1.result.repr, "42");
 
+// 1b. Deep loop & deep recursion stress test (verifies ML_TRAMPOLINE runs in O(1) WASM stack)
+const evDeep = callJson("mlw_eval", ["number", "string", "string"], [
+  s1,
+  "<trampoline-stress>",
+  `
+var total := 0
+for i in 1 .. 50000 do total := old + i end
+fun sum_rec(n) if n <= 0 then ret 0 else ret n + sum_rec(n - 1) end
+{"loop_sum" is total, "rec_sum" is sum_rec(5000)}
+`,
+]);
+assert.equal(evDeep.ok, true, JSON.stringify(evDeep));
+assert.ok(evDeep.result.repr.includes("loop_sum is 1250025000"), evDeep.result.repr);
+assert.ok(evDeep.result.repr.includes("rec_sum is 12502500"), evDeep.result.repr);
+
 // Session 2 is isolated from session 1
 const ev2 = callJson("mlw_eval", ["number", "string", "string"], [s2, "<cell:1>", "x"]);
 assert.equal(ev2.ok, false, "session 2 must not see session 1 variable x");
