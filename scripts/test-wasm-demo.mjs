@@ -212,6 +212,69 @@ const graph = computeClusterGraph(
 assert.ok(graph.points.length > 5, "cluster graph should produce points");
 assert.ok(graph.centroids.length >= 2, "kmeans should produce centroids");
 
+// 7. Verify demo_backend.js HTTP/SSE protocol contracts (execute-stream, inspect, notebook/sql)
+const demoBackendPath = path.join(distDir, "js", "wasm", "demo_backend.js");
+globalThis.window = {
+  location: { origin: "http://127.0.0.1:8080", href: "http://127.0.0.1:8080/", reload() {} },
+  fetch: async () => new Response(JSON.stringify(bundle), { status: 200 }),
+};
+globalThis.localStorage = {
+  _m: new Map(),
+  getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
+  setItem(k, v) { this._m.set(k, String(v)); },
+  removeItem(k) { this._m.delete(k); },
+};
+const { demoBackend } = await import(pathToFileURL(demoBackendPath).href);
+// Point readyPromise directly to our already-mounted WASM module
+demoBackend.mod = mod;
+demoBackend.readyPromise = Promise.resolve(mod);
+
+const mkRes = await demoBackend.handleFetch("/api/kernels", {
+  method: "POST",
+  body: JSON.stringify({ session_id: "nb-test-1", language: "minilang" }),
+});
+const mkJson = await mkRes.json();
+assert.equal(mkJson.alive, true);
+assert.equal(mkJson.busy, false);
+
+const sseRes = await demoBackend.handleFetch("/api/kernels/nb-test-1/execute-stream", {
+  method: "POST",
+  body: JSON.stringify({ code: 'let ans := 6 * 7\nprintln("hi")\nans\n', language: "minilang" }),
+});
+assert.equal(sseRes.status, 200);
+const sseText = await sseRes.text();
+assert.ok(sseText.includes("event: stdout\n"), `missing stdout frame: ${sseText}`);
+assert.ok(sseText.includes("event: result\n"), `missing result frame: ${sseText}`);
+const resultLine = sseText.split("\n\n").find((f) => f.startsWith("event: result\n"));
+assert.ok(resultLine, "must emit event: result frame");
+const resultPayload = JSON.parse(resultLine.split("\n").find((l) => l.startsWith("data:")).slice(5).trim());
+assert.equal(resultPayload.type, "eval_result");
+assert.equal(resultPayload.stdout, "hi\n");
+assert.equal(resultPayload.results.length, 1);
+assert.equal(resultPayload.results[0].type_name, "integer");
+assert.equal(resultPayload.results[0].repr, "42");
+assert.equal(resultPayload.results[0].is_nil, false);
+
+const inspRes = await demoBackend.handleFetch("/api/kernels/nb-test-1/inspect");
+const inspJson = await inspRes.json();
+assert.ok(inspJson.variables.some((v) => v.name === "ans" && v.type_name === "integer" && v.preview === "42"));
+assert.ok(inspJson.globals_count > 10);
+
+const sqlRes = await demoBackend.handleFetch("/api/notebook/sql", {
+  method: "POST",
+  body: JSON.stringify({
+    db: "notebooks/cluster_demo.sqlite",
+    sql: `SELECT * FROM "${firstTable.name}" LIMIT 5`,
+    allow_write: false,
+    assign_var: "sql_rows",
+    target_kernel_ids: ["nb-test-1"],
+  }),
+});
+const sqlJson = await sqlRes.json();
+assert.equal(sqlJson.ok, true);
+assert.equal(sqlJson.assigned_var, "sql_rows");
+assert.ok(sqlJson.displays.some((d) => d.mime === "application/vnd.minilang.table+json"));
+
 console.log(
-  `PASS: WASM Minilang 2.17 + MiniJS UI + SQLite3 + Cluster Graph (${graph.points.length} pts, ${graph.algorithm_used}) verified!`
+  `PASS: WASM Minilang 2.17 + MiniJS UI + SQLite3 + Cluster Graph (${graph.points.length} pts, ${graph.algorithm_used}) + SSE Cell Output verified!`
 );

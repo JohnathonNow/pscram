@@ -1264,8 +1264,16 @@ class WasmDemoBackend {
           changes: 0,
           truncated: false,
           duration_ms: qres.duration_ms || 0,
+          stdout: "",
+          displays: [],
+          results: [],
+          assigned_var: null,
           assigned_to: [],
-          error: qres.error || "SQL error",
+          error: {
+            error_type: "SqlError",
+            message: qres.error || "SQL error",
+            traceback: "",
+          },
         });
       }
 
@@ -1291,6 +1299,24 @@ class WasmDemoBackend {
         }
       }
 
+      const displays = [];
+      let stdout = "";
+      if (Array.isArray(qres.columns) && qres.columns.length > 0) {
+        const title = `${rel} (${qres.row_count} row${qres.row_count === 1 ? "" : "s"}${qres.truncated ? ", truncated" : ""})`;
+        displays.push({
+          mime: "application/vnd.minilang.table+json",
+          data: JSON.stringify({
+            title,
+            columns: qres.columns,
+            rows: qres.rows || [],
+          }),
+        });
+      } else if (qres.changes > 0) {
+        stdout = `OK (${qres.changes} row${qres.changes === 1 ? "" : "s"} affected)\n`;
+      } else {
+        stdout = "OK\n";
+      }
+
       return jsonResponse({
         ok: true,
         db: rel,
@@ -1300,6 +1326,10 @@ class WasmDemoBackend {
         changes: qres.changes || 0,
         truncated: !!qres.truncated,
         duration_ms: qres.duration_ms || 0,
+        stdout,
+        displays,
+        results: [],
+        assigned_var: assignedTo.length > 0 ? assignVar : null,
         assigned_to: assignedTo,
         error: null,
       });
@@ -1310,6 +1340,9 @@ class WasmDemoBackend {
       const kernels = Array.from(this.kernels.values()).map((k) => ({
         id: k.id,
         language: k.language,
+        alive: true,
+        busy: false,
+        pid: k.handle,
         state: "idle",
         execution_count: k.execCount,
         cwd: k.cwd,
@@ -1334,6 +1367,9 @@ class WasmDemoBackend {
       return jsonResponse({
         id: k.id,
         language: k.language,
+        alive: true,
+        busy: false,
+        pid: k.handle,
         state: "idle",
         execution_count: k.execCount,
         cwd: k.cwd,
@@ -1357,7 +1393,16 @@ class WasmDemoBackend {
       if (!k) return errResponse(`Kernel '${kid}' not found`, 404);
 
       if (action === "status" && method === "GET") {
-        return jsonResponse({ id: k.id, language: k.language, state: "idle", execution_count: k.execCount });
+        return jsonResponse({
+          id: k.id,
+          language: k.language,
+          alive: true,
+          busy: false,
+          pid: k.handle,
+          state: "idle",
+          execution_count: k.execCount,
+          cwd: k.cwd,
+        });
       }
       if (action === "chdir" && method === "POST") {
         const body = readJsonBody();
@@ -1373,8 +1418,22 @@ class WasmDemoBackend {
         return jsonResponse({ ok: true, id: k.id });
       }
       if (action === "inspect" && method === "GET") {
-        const vars = this._callJson("mlw_inspect", ["number"], [k.handle]);
-        return jsonResponse({ variables: Array.isArray(vars) ? vars : [] });
+        const rawVars = this._callJson("mlw_inspect", ["number"], [k.handle]);
+        const list = Array.isArray(rawVars) ? rawVars : [];
+        const userVars = list
+          .filter((v) => v.is_user)
+          .map((v) => ({
+            name: v.name,
+            type_name: v.type || "any",
+            preview: v.preview || "",
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        const globalsCount = list.length - userVars.length;
+        return jsonResponse({
+          type: "inspect_result",
+          variables: userVars,
+          globals_count: globalsCount,
+        });
       }
       if (action === "complete" && method === "POST") {
         const body = readJsonBody();
@@ -1455,19 +1514,52 @@ class WasmDemoBackend {
           return errResponse("Rust cells require native rustc/cargo and are disabled in the static WASM demo.", 501);
         }
         k.execCount += 1;
+
+        // Bind optional script run params (from File Editor "Run" panel)
+        if (body.params && typeof body.params === "object") {
+          const paramsTagged = {};
+          for (const [pname, pval] of Object.entries(body.params)) {
+            const tv = plainToTagged(pval);
+            paramsTagged[pname] = tv;
+            if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(pname)) {
+              this.mod.ccall(
+                "mlw_set_var_tagged",
+                "number",
+                ["number", "string", "string"],
+                [k.handle, pname, JSON.stringify(tv)]
+              );
+            }
+          }
+          this.mod.ccall(
+            "mlw_set_var_tagged",
+            "number",
+            ["number", "string", "string"],
+            [k.handle, "Params", JSON.stringify({ type: "map", value: paramsTagged })]
+          );
+        }
+
         this.mod.ccall("mlw_chdir", "number", ["string"], [k.cwd || WORKSPACE_ROOT]);
         const ev = this._callJson(
           "mlw_eval",
           ["number", "string", "string"],
-          [k.handle, `<cell:${k.execCount}>`, String(body.code || "")]
+          [k.handle, body.source || `<cell:${k.execCount}>`, String(body.code || "")]
         );
         this.mod.ccall("mlw_chdir", "number", ["string"], [WORKSPACE_ROOT]);
 
+        const results = ev.result
+          ? [{
+              type_name: ev.result.type || "any",
+              repr: ev.result.repr ?? "",
+              is_nil: !!ev.result.is_nil,
+            }]
+          : [];
+
         const payload = {
+          type: "eval_result",
           execution_count: k.execCount,
           stdout: ev.stdout || "",
           displays: ev.displays || [],
-          result: ev.result || null,
+          results,
           error: ev.error || null,
           duration_ms: ev.duration_ms || 0,
         };
@@ -1484,7 +1576,7 @@ class WasmDemoBackend {
         for (const d of payload.displays) {
           frames.push(`event: display\ndata: ${JSON.stringify(d)}\n\n`);
         }
-        frames.push(`event: done\ndata: ${JSON.stringify(payload)}\n\n`);
+        frames.push(`event: result\ndata: ${JSON.stringify(payload)}\n\n`);
         return new Response(frames.join(""), {
           status: 200,
           headers: { "Content-Type": "text/event-stream; charset=utf-8" },
