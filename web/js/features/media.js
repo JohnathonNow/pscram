@@ -10,6 +10,9 @@ import { openPathInTab, renderActiveWorkspace } from "./viewers.js";
 
 // --- Media URL & Thumbnail Helpers ---
 function rawFileUrl(relPath, download = false) {
+  if (typeof window !== "undefined" && window.__MLNB_WASM_DEMO__ && window.MlnbDemo) {
+    return window.MlnbDemo.getRawBlobUrl(relPath || "");
+  }
   const qs = new URLSearchParams({ path: relPath || "" });
   if (download) qs.set("download", "1");
   const tok = authState.required ? getStoredAccessToken() : null;

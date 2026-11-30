@@ -6,7 +6,9 @@
 #include "ml_types.h"
 
 #include <ctype.h>
+#ifndef __EMSCRIPTEN__
 #include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -484,6 +486,14 @@ typedef struct {
 static ml_curl_api_t g_curl = {0};
 
 static int mlio_load_curl(char *ErrBuf, size_t ErrCap) {
+#ifdef __EMSCRIPTEN__
+    snprintf(
+        ErrBuf,
+        ErrCap,
+        "http::* requires libcurl on the native server and is disabled in the static WASM demo"
+    );
+    return -1;
+#else
     if (g_curl.loaded) return 0;
 
     void *H = dlopen("libcurl.so.4", RTLD_LAZY | RTLD_LOCAL);
@@ -518,6 +528,7 @@ static int mlio_load_curl(char *ErrBuf, size_t ErrCap) {
     }
     g_curl.loaded = 1;
     return 0;
+#endif
 }
 
 typedef struct {

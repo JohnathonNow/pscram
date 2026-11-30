@@ -13,6 +13,14 @@ import {
  * Automatically attaches Bearer tokens and retries once on HTTP 401 after refresh.
  */
 export async function vmAuthFetch(url, options = {}, retryOn401 = true) {
+  if (typeof window !== "undefined") {
+    const demo = window.MlnbDemo || (window.parent && window.parent !== window ? window.parent.MlnbDemo : null);
+    const s = String(url || "");
+    if (demo && (window.__MLNB_WASM_DEMO__ || (window.parent && window.parent.__MLNB_WASM_DEMO__)) &&
+        (s.startsWith("/api/") || s === "/invoke" || s.startsWith("/invoke/") || s.startsWith("/ui/"))) {
+      return demo.handleFetch(s, options);
+    }
+  }
   const headers = { ...(options.headers || {}) };
   try {
     const tok = (typeof window !== "undefined" && window.MlnbAuth)

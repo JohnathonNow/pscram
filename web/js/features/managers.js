@@ -33,6 +33,7 @@ let jobsActiveTab = "bg";
 let jobsPollTimer = null;
 
 async function refreshJobsBadge() {
+  if (typeof window !== "undefined" && window.__MLNB_WASM_DEMO__) return;
   if (!hasCap("jobs:manage")) return;
   try {
     const data = await api("/api/jobs");
@@ -693,6 +694,7 @@ let paletteItems = [];
 let paletteIdx = 0;
 
 function buildPaletteCommands() {
+  const demo = typeof window !== "undefined" && !!window.__MLNB_WASM_DEMO__;
   const cmds = [
     { label: "New Notebook (.mnb)", meta: "Command", cap: "files:write", run: () => promptNewNotebook() },
     { label: "New Script / File", meta: "Command", cap: "files:write", run: () => promptNewFile() },
@@ -702,12 +704,12 @@ function buildPaletteCommands() {
     { label: "Find in Files (Workspace Search)", meta: "Ctrl+Shift+F", cap: "files:read", run: () => openGrepModal() },
     { label: "Find & Replace in Active Tab", meta: "Ctrl+F / Ctrl+H", run: () => openFindReplaceBar(false) },
     { label: "Toggle Split Preview Pane", meta: "View", run: () => toggleSplitPane() },
-    { label: "Jobs & Sessions Manager", meta: "Manager", cap: "jobs:manage", run: () => openJobsModal("bg") },
-    { label: "Live Service Bus Inspector", meta: "Services", cap: "services:manage", run: () => openJobsModal("services") },
-    { label: "Active Kernel Sessions", meta: "Manager", cap: "kernel:exec", run: () => openJobsModal("sessions") },
-    { label: "Scheduled Jobs & Webhooks", meta: "Manager", cap: "schedules:manage", run: () => openSchedulesModal() },
-    { label: "Encrypted Secrets Vault", meta: "Manager", cap: "secrets:read", run: () => openSecretsModal() },
-    { label: "Permissions & Access Policy", meta: "Security", run: () => openPermissionsModal() },
+    { label: "Jobs & Sessions Manager", meta: "Manager", cap: "jobs:manage", serverOnly: true, run: () => openJobsModal("bg") },
+    { label: "Live Service Bus Inspector", meta: "Services", cap: "services:manage", serverOnly: true, run: () => openJobsModal("services") },
+    { label: "Active Kernel Sessions", meta: "Manager", cap: "kernel:exec", serverOnly: true, run: () => openJobsModal("sessions") },
+    { label: "Scheduled Jobs & Webhooks", meta: "Manager", cap: "schedules:manage", serverOnly: true, run: () => openSchedulesModal() },
+    { label: "Encrypted Secrets Vault", meta: "Manager", cap: "secrets:read", serverOnly: true, run: () => openSecretsModal() },
+    { label: "Permissions & Access Policy", meta: "Security", serverOnly: true, run: () => openPermissionsModal() },
     { label: "Save Active Tab", meta: "Ctrl+S", cap: "files:write", run: () => saveActiveTab() },
     { label: "Notebook Checkpoints & History", meta: "Notebook", cap: "files:read", run: () => openCheckpointsModal() },
     { label: "Run All Cells", meta: "Notebook", cap: "kernel:exec", run: () => runAllCells() },
@@ -715,14 +717,21 @@ function buildPaletteCommands() {
     { label: "Run Cells Below", meta: "Notebook", cap: "kernel:exec", run: () => runCellsBelow() },
     { label: "Restart Active Kernel", meta: "Kernel", cap: "kernel:exec", run: () => restartKernel() },
     { label: "Interrupt Active Kernel", meta: "Kernel", cap: "kernel:exec", run: () => interruptKernel() },
-    { label: "Toggle Debugger", meta: "Debug", cap: "kernel:exec", run: () => toggleDebugDrawer() },
-    { label: "Debug Current Script / Cell", meta: "Debug", cap: "kernel:exec", run: () => startDebuggingActive() },
+    { label: "Toggle Debugger", meta: "Debug", cap: "kernel:exec", serverOnly: true, run: () => toggleDebugDrawer() },
+    { label: "Debug Current Script / Cell", meta: "Debug", cap: "kernel:exec", serverOnly: true, run: () => startDebuggingActive() },
     { label: "Toggle Variable Inspector", meta: "View", cap: "kernel:exec", run: () => document.getElementById("btn-toggle-vars")?.click() },
     { label: "Toggle Sidebar", meta: "Ctrl+B", run: () => document.getElementById("btn-toggle-sidebar")?.click() },
     { label: "Toggle Light / Dark Theme", meta: "View", run: () => document.getElementById("btn-theme")?.click() },
     { label: "Refresh File Explorer", meta: "Files", run: () => loadDirectory() },
   ];
-  return cmds.filter((c) => !c.cap || hasCap(c.cap));
+  if (demo) {
+    cmds.push({
+      label: "Reset Demo Workspace",
+      meta: "WASM Demo",
+      run: () => window.MlnbDemo?.resetDemoWorkspace(),
+    });
+  }
+  return cmds.filter((c) => (!demo || !c.serverOnly) && (!c.cap || hasCap(c.cap)));
 }
 
 let paletteFileTimer = null;

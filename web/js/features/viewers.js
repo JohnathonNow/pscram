@@ -1123,7 +1123,13 @@ async function reloadSplitPane() {
     iframeWrap.classList.remove("hidden");
     fileWrap.classList.add("hidden");
     if (statusEl) statusEl.textContent = `Live UI: /ui/${path} (auto-reloads on Ctrl+S)`;
-    if (frame) frame.src = buildUiPreviewUrl(path);
+    if (frame) {
+      if (window.__MLNB_WASM_DEMO__ && window.MlnbDemo) {
+        await window.MlnbDemo.renderUiIntoIframe(frame, path);
+      } else {
+        frame.src = buildUiPreviewUrl(path);
+      }
+    }
     return;
   }
 
@@ -1401,6 +1407,10 @@ export function initViewers() {
   document.getElementById("split-reload-btn")?.addEventListener("click", reloadSplitPane);
   document.getElementById("split-open-ext-btn")?.addEventListener("click", () => {
     if (!splitState.path) return;
+    if (splitState.mode === "ui" && window.__MLNB_WASM_DEMO__ && window.MlnbDemo) {
+      window.MlnbDemo.openStandaloneUiWindow(splitState.path);
+      return;
+    }
     const url = splitState.mode === "ui"
       ? `/ui/${encodeURI(splitState.path)}`
       : rawFileUrl(splitState.path);
