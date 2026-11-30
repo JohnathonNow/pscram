@@ -1464,3 +1464,40 @@ void mlk_last_value_tagged_json(mlk_stdout_cb cb, void *ctx) {
     const char *s = ml_stringbuffer_get_string(sb);
     cb(s ? s : "{\"type\":\"nil\"}", s ? len : 14, ctx);
 }
+
+static int mlk_is_serializable_data(ml_value_t *Val) {
+    if (!Val || Val == MLNil) return 1;
+    Val = ml_deref(Val);
+    if (!Val || Val == MLNil) return 1;
+    if (ml_is(Val, MLBooleanT)) return 1;
+    if (ml_is(Val, MLIntegerT)) return 1;
+    if (ml_is(Val, MLRealT)) return 1;
+    if (ml_is(Val, MLStringT)) return 1;
+    if (ml_is(Val, MLListT)) return 1;
+    if (ml_is(Val, MLTupleT)) return 1;
+    if (ml_is(Val, MLSetT)) return 1;
+    if (ml_is(Val, MLMapT)) return 1;
+    if (ml_is(Val, MLTimeT)) return 1;
+    if (ml_is(Val, MLUUIDT)) return 1;
+    if (ml_is(Val, MLAddressT)) return 1;
+    return 0;
+}
+
+int mlk_get_var_tagged_json(const char *name, mlk_stdout_cb cb, void *ctx) {
+    if (!g_compiler || !name || !cb) return 0;
+    ml_value_t *val = ml_compiler_lookup(g_compiler, name, "<vars>", 1, 0);
+    if (!val || ml_typeof(val) == MLUninitializedT) return 0;
+    if (ml_typeof(val) == MLGlobalT) {
+        val = ml_global_get(val);
+    }
+    if (!val || ml_typeof(val) == MLUninitializedT) return 0;
+    val = ml_deref(val);
+    if (ml_is_error(val) || !mlk_is_serializable_data(val)) return 0;
+    ml_stringbuffer_t sb[1] = {ML_STRINGBUFFER_INIT};
+    mlk_write_tagged_json(sb, val, 0);
+    size_t len = sb->Length;
+    const char *s = ml_stringbuffer_get_string(sb);
+    if (!s || len == 0) return 0;
+    cb(s, len, ctx);
+    return 1;
+}

@@ -13,6 +13,9 @@ import {
   api,
   startAuthRefreshLoop,
   initAuthControls,
+  setPermissions,
+  hasCap,
+  refreshPermissions,
 } from "./core/auth.js";
 import { initModalControls } from "./core/ui_helpers.js";
 import { state, activeTab } from "./core/state.js";
@@ -126,6 +129,9 @@ async function init() {
       const authStatus = await statusRes.json().catch(() => ({}));
       authState.required = !!authStatus.auth_required;
       authState.requiredGroup = authStatus.required_group || null;
+      if (authStatus.permissions) {
+        setPermissions(authStatus.permissions);
+      }
       if (authState.required) {
         if (authStatus.authenticated && authStatus.user) {
           authState.user = authStatus.user;
@@ -135,8 +141,11 @@ async function init() {
           if (!refreshed) {
             await waitForLogin();
           }
+          await refreshPermissions();
         }
         startAuthRefreshLoop();
+      } else if (!authStatus.permissions) {
+        await refreshPermissions();
       }
     } catch { /* ignore */ }
 
@@ -166,7 +175,9 @@ async function init() {
     } catch {
       await createUntitledNotebook();
     }
-    refreshKernelList();
+    if (hasCap("kernel:exec")) {
+      refreshKernelList();
+    }
 }
 
 init();

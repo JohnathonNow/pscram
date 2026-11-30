@@ -40,7 +40,8 @@ const RUST_PRELUDE_ITEMS: &[(&str, &str, &str)] = &[
     ("progress", "function", "fn(f64, f64, &str)"),
     ("secret", "function", "fn(&str) -> Option<String>"),
     ("display", "function", "fn(&str, &str)"),
-    ("params", "variable", "Params (script input parameters)"),
+    ("export_var", "function", "fn(&str, impl Into<Value>) -> share with Minilang/SQL"),
+    ("params", "variable", "Params (script & shared notebook variables)"),
     ("args", "variable", "Vec<Value> (positional arguments)"),
     ("Params", "type", "Script input parameters map"),
     ("Value", "type", "Tagged JSON value"),
@@ -72,8 +73,10 @@ struct RustReplState {
     last_cargo_toml: String,
     /// Last inspected variable snapshot (updated automatically after each successful cell!)
     last_vars: Vec<VarInfo>,
-    /// Active script/cell parameters passed via `KernelRequest::Eval { params, .. }`
+    /// Active script/cell parameters & shared notebook variables passed via `Eval`/`SetVars`
     active_params: BTreeMap<String, TaggedValue>,
+    /// Variables exported from Rust cells via `export_var(name, val)` for Minilang/SQL cells
+    exported_vars: BTreeMap<String, TaggedValue>,
     exec_count: u64,
 }
 
@@ -93,6 +96,7 @@ impl RustReplState {
             last_cargo_toml: String::new(),
             last_vars: Vec::new(),
             active_params: BTreeMap::new(),
+            exported_vars: BTreeMap::new(),
             exec_count: 0,
         })
     }
@@ -178,6 +182,7 @@ impl RustReplState {
         let vars_path = self.session_dir.join(format!("cell_{}_vars.jsonl", self.exec_count));
         let disp_path = self.session_dir.join(format!("cell_{}_disp.jsonl", self.exec_count));
         let params_path = self.session_dir.join(format!("cell_{}_params.json", self.exec_count));
+        let exports_path = self.session_dir.join(format!("cell_{}_exports.jsonl", self.exec_count));
         let params_payload = serde_json::json!({
             "params": &self.active_params,
             "args": [],
@@ -301,6 +306,7 @@ impl RustReplState {
                 .env("__ML_VARS_FILE", &vars_path)
                 .env("__ML_DISPLAYS_FILE", &disp_path)
                 .env("__ML_PARAMS_FILE", &params_path)
+                .env("__ML_EXPORTS_FILE", &exports_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -412,6 +418,7 @@ impl RustReplState {
                 .env("__ML_VARS_FILE", &vars_path)
                 .env("__ML_DISPLAYS_FILE", &disp_path)
                 .env("__ML_PARAMS_FILE", &params_path)
+                .env("__ML_EXPORTS_FILE", &exports_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -475,11 +482,13 @@ impl RustReplState {
         }
         let res_raw = std::fs::read_to_string(&res_path).ok();
         let vars_raw = std::fs::read_to_string(&vars_path).ok();
+        let exports_raw = std::fs::read_to_string(&exports_path).ok();
 
         let _ = std::fs::remove_file(&res_path);
         let _ = std::fs::remove_file(&vars_path);
         let _ = std::fs::remove_file(&disp_path);
         let _ = std::fs::remove_file(&params_path);
+        let _ = std::fs::remove_file(&exports_path);
 
         let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -523,6 +532,20 @@ impl RustReplState {
             stdout.push_str("Loaded Cargo dependencies:\n");
             for (k, v) in &self.dependencies {
                 stdout.push_str(&format!("  {} = {}\n", k, v));
+            }
+        }
+
+        // Parse any variables exported via `export_var(name, val)`
+        if let Some(raw) = exports_raw {
+            for line in raw.lines() {
+                if let Ok(obj) = serde_json::from_str::<serde_json::Value>(line) {
+                    if let (Some(name), Some(val_json)) = (obj.get("name").and_then(|v| v.as_str()), obj.get("value")) {
+                        if let Ok(tv) = serde_json::from_value::<TaggedValue>(val_json.clone()) {
+                            self.exported_vars.insert(name.to_string(), tv.clone());
+                            self.active_params.insert(name.to_string(), tv);
+                        }
+                    }
+                }
             }
         }
 
@@ -771,6 +794,31 @@ pub fn run_rust_kernel_process() -> io::Result<()> {
                     message: "environment updated".to_string(),
                 }
             }
+            Ok(KernelRequest::SetVars { vars }) => {
+                let count = vars.len();
+                for (k, v) in vars {
+                    state.active_params.insert(k, v);
+                }
+                KernelResponse::Ok {
+                    message: format!("bound {} variable(s)", count),
+                }
+            }
+            Ok(KernelRequest::GetVars { names }) => {
+                let mut out_vars = BTreeMap::new();
+                let wanted: Option<HashSet<String>> =
+                    names.map(|list| list.into_iter().collect());
+                for (k, v) in &state.exported_vars {
+                    if let Some(ref set) = wanted {
+                        if !set.contains(k) {
+                            continue;
+                        }
+                    }
+                    if let Ok(val) = serde_json::to_value(v) {
+                        out_vars.insert(k.clone(), val);
+                    }
+                }
+                KernelResponse::VarsResult { vars: out_vars }
+            }
             Ok(KernelRequest::Eval { code, params, .. }) => state.eval_cell(&code, params.as_ref(), None),
             Ok(KernelRequest::EvalStream { code, .. }) => state.eval_cell(&code, None, Some(&mut out)),
             Ok(KernelRequest::Inspect) => KernelResponse::InspectResult {
@@ -834,6 +882,10 @@ mod __ml_repl {
 
     pub fn enable_displays() {
         DISPLAYS_ON.store(true, Ordering::SeqCst);
+    }
+
+    pub fn displays_enabled() -> bool {
+        DISPLAYS_ON.load(Ordering::SeqCst)
     }
 
     pub fn display(mime: &str, data: impl AsRef<str>) {
@@ -1008,5 +1060,22 @@ fn secret(key: impl AsRef<str>) -> Option<String> {
     std::env::var(format!("MLNB_SECRET_{}", key.as_ref()))
         .ok()
         .or_else(|| std::env::var(key.as_ref()).ok())
+}
+fn export_var(name: impl AsRef<str>, value: impl Into<Value>) {
+    if !__ml_repl::displays_enabled() {
+        return;
+    }
+    if let Ok(path) = std::env::var("__ML_EXPORTS_FILE") {
+        use std::io::Write;
+        let v: Value = value.into();
+        let line = format!(
+            "{{\"name\":{},\"value\":{}}}",
+            __ml_repl::esc(name.as_ref()),
+            v.to_tagged_json()
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{}", line);
+        }
+    }
 }
 "#;

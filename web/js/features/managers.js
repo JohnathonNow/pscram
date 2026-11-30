@@ -7,7 +7,7 @@
  */
 
 import { escapeHtml } from "../core/highlight.js";
-import { api, authState, getStoredAccessToken } from "../core/auth.js";
+import { api, authState, getStoredAccessToken, hasCap, setPermissions, refreshPermissions } from "../core/auth.js";
 import { toast, showModal, copyTextToClipboard } from "../core/ui_helpers.js";
 import { state, langInfo, activeTab } from "../core/state.js";
 import { loadDirectory, promptNewNotebook, promptNewUi, promptNewFile, promptNewFolder } from "./files.js";
@@ -33,6 +33,7 @@ let jobsActiveTab = "bg";
 let jobsPollTimer = null;
 
 async function refreshJobsBadge() {
+  if (!hasCap("jobs:manage")) return;
   try {
     const data = await api("/api/jobs");
     const badge = document.getElementById("jobs-active-badge");
@@ -589,6 +590,101 @@ function closeSecretsModal() {
   document.getElementById("secrets-modal-overlay")?.classList.add("hidden");
 }
 
+// =========================================================================
+// Permissions & Access Policy Manager Modal (Phase 1 RBAC)
+// =========================================================================
+async function loadPermissionsModal() {
+  const summaryEl = document.getElementById("perm-me-summary");
+  const capsEl = document.getElementById("perm-me-caps");
+  const rolesEl = document.getElementById("perm-roles-table");
+  const adminSec = document.getElementById("perm-admin-section");
+  const simCapSel = document.getElementById("perm-sim-cap");
+  if (!summaryEl || !capsEl || !rolesEl) return;
+
+  summaryEl.textContent = "Loading...";
+  try {
+    const me = await api("/api/permissions/me");
+    const perms = me.permissions || {};
+    setPermissions(perms);
+
+    const who = perms.username
+      ? `${perms.username}${(perms.groups || []).length ? ` (groups: ${perms.groups.join(", ")})` : ""}`
+      : "anonymous / local";
+    const rolesStr = (perms.roles || []).join(", ") || "none";
+    const mode = perms.enforced ? "Enforced" : "Open (local dev)";
+    summaryEl.textContent = `${who} · Role(s): ${rolesStr} · Mode: ${mode}`;
+
+    const allCaps = Array.isArray(me.all_capabilities) ? me.all_capabilities : [];
+    const granted = new Set(perms.capabilities || []);
+    capsEl.innerHTML = allCaps.map((cap) => {
+      const has = !perms.enforced || granted.has(cap);
+      return `<span class="perm-cap-pill ${has ? "granted" : "denied"}" title="${has ? "Granted" : "Not granted"}">${escapeHtml(cap)}</span>`;
+    }).join("");
+
+    const builtin = me.builtin_roles || {};
+    const roleOrder = ["viewer", "app_user", "analyst", "developer", "admin"];
+    rolesEl.innerHTML = roleOrder
+      .filter((r) => Array.isArray(builtin[r]))
+      .map((r) => {
+        const active = (perms.roles || []).includes(r);
+        const capList = builtin[r].join(", ");
+        return `
+          <div class="perm-role-row${active ? " active" : ""}">
+            <div class="perm-role-name">
+              <strong>${escapeHtml(r)}</strong>
+              ${active ? `<span class="status-pill ok">current</span>` : ""}
+              <span class="tb-meta">${builtin[r].length} caps</span>
+            </div>
+            <div class="perm-role-caps">${escapeHtml(capList)}</div>
+          </div>`;
+      }).join("");
+
+    if (simCapSel) {
+      const prev = simCapSel.value;
+      simCapSel.innerHTML = allCaps
+        .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`)
+        .join("");
+      if (prev && allCaps.includes(prev)) simCapSel.value = prev;
+    }
+
+    const isAdmin = hasCap("admin:policy");
+    if (adminSec) {
+      adminSec.classList.toggle("hidden", !isAdmin);
+    }
+    if (isAdmin) {
+      await loadPermissionsPolicyEditor();
+    }
+  } catch (err) {
+    summaryEl.textContent = `Failed to load permissions: ${err.message}`;
+  }
+}
+
+async function loadPermissionsPolicyEditor() {
+  const pathEl = document.getElementById("perm-policy-path");
+  const ta = document.getElementById("perm-policy-textarea");
+  const statusEl = document.getElementById("perm-policy-status");
+  if (!ta) return;
+  try {
+    const res = await api("/api/permissions/policy");
+    if (pathEl) pathEl.textContent = res.policy_path || "";
+    ta.value = JSON.stringify(res.policy || {}, null, 2);
+    if (statusEl) {
+      statusEl.textContent = res.enforced ? "Policy active & enforced" : "Policy loaded (open local dev mode)";
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Could not load policy: ${err.message}`;
+  }
+}
+
+function openPermissionsModal() {
+  document.getElementById("permissions-modal-overlay")?.classList.remove("hidden");
+  loadPermissionsModal();
+}
+
+function closePermissionsModal() {
+  document.getElementById("permissions-modal-overlay")?.classList.add("hidden");
+}
+
 
 // =========================================================================
 // Command Palette (Ctrl+Shift+P / Ctrl+P) & Find in Files (Ctrl+Shift+F) (#10)
@@ -597,34 +693,36 @@ let paletteItems = [];
 let paletteIdx = 0;
 
 function buildPaletteCommands() {
-  return [
-    { label: "New Notebook (.mnb)", meta: "Command", run: () => promptNewNotebook() },
-    { label: "New Script / File", meta: "Command", run: () => promptNewFile() },
-    { label: "New Minilang UI (.ui)", meta: "Command", run: () => promptNewUi() },
-    { label: "New Folder", meta: "Command", run: () => promptNewFolder() },
-    { label: "Upload Files...", meta: "Command", run: () => document.getElementById("file-upload-input")?.click() },
-    { label: "Find in Files (Workspace Search)", meta: "Ctrl+Shift+F", run: () => openGrepModal() },
+  const cmds = [
+    { label: "New Notebook (.mnb)", meta: "Command", cap: "files:write", run: () => promptNewNotebook() },
+    { label: "New Script / File", meta: "Command", cap: "files:write", run: () => promptNewFile() },
+    { label: "New Minilang UI (.ui)", meta: "Command", cap: "files:write", run: () => promptNewUi() },
+    { label: "New Folder", meta: "Command", cap: "files:write", run: () => promptNewFolder() },
+    { label: "Upload Files...", meta: "Command", cap: "files:write", run: () => document.getElementById("file-upload-input")?.click() },
+    { label: "Find in Files (Workspace Search)", meta: "Ctrl+Shift+F", cap: "files:read", run: () => openGrepModal() },
     { label: "Find & Replace in Active Tab", meta: "Ctrl+F / Ctrl+H", run: () => openFindReplaceBar(false) },
     { label: "Toggle Split Preview Pane", meta: "View", run: () => toggleSplitPane() },
-    { label: "Jobs & Sessions Manager", meta: "Manager", run: () => openJobsModal("bg") },
-    { label: "Live Service Bus Inspector", meta: "Services", run: () => openJobsModal("services") },
-    { label: "Active Kernel Sessions", meta: "Manager", run: () => openJobsModal("sessions") },
-    { label: "Scheduled Jobs & Webhooks", meta: "Manager", run: () => openSchedulesModal() },
-    { label: "Encrypted Secrets Vault", meta: "Manager", run: () => openSecretsModal() },
-    { label: "Save Active Tab", meta: "Ctrl+S", run: () => saveActiveTab() },
-    { label: "Notebook Checkpoints & History", meta: "Notebook", run: () => openCheckpointsModal() },
-    { label: "Run All Cells", meta: "Notebook", run: () => runAllCells() },
-    { label: "Run Cells Above", meta: "Notebook", run: () => runCellsAbove() },
-    { label: "Run Cells Below", meta: "Notebook", run: () => runCellsBelow() },
-    { label: "Restart Active Kernel", meta: "Kernel", run: () => restartKernel() },
-    { label: "Interrupt Active Kernel", meta: "Kernel", run: () => interruptKernel() },
-    { label: "Toggle Debugger", meta: "Debug", run: () => toggleDebugDrawer() },
-    { label: "Debug Current Script / Cell", meta: "Debug", run: () => startDebuggingActive() },
-    { label: "Toggle Variable Inspector", meta: "View", run: () => document.getElementById("btn-toggle-vars")?.click() },
+    { label: "Jobs & Sessions Manager", meta: "Manager", cap: "jobs:manage", run: () => openJobsModal("bg") },
+    { label: "Live Service Bus Inspector", meta: "Services", cap: "services:manage", run: () => openJobsModal("services") },
+    { label: "Active Kernel Sessions", meta: "Manager", cap: "kernel:exec", run: () => openJobsModal("sessions") },
+    { label: "Scheduled Jobs & Webhooks", meta: "Manager", cap: "schedules:manage", run: () => openSchedulesModal() },
+    { label: "Encrypted Secrets Vault", meta: "Manager", cap: "secrets:read", run: () => openSecretsModal() },
+    { label: "Permissions & Access Policy", meta: "Security", run: () => openPermissionsModal() },
+    { label: "Save Active Tab", meta: "Ctrl+S", cap: "files:write", run: () => saveActiveTab() },
+    { label: "Notebook Checkpoints & History", meta: "Notebook", cap: "files:read", run: () => openCheckpointsModal() },
+    { label: "Run All Cells", meta: "Notebook", cap: "kernel:exec", run: () => runAllCells() },
+    { label: "Run Cells Above", meta: "Notebook", cap: "kernel:exec", run: () => runCellsAbove() },
+    { label: "Run Cells Below", meta: "Notebook", cap: "kernel:exec", run: () => runCellsBelow() },
+    { label: "Restart Active Kernel", meta: "Kernel", cap: "kernel:exec", run: () => restartKernel() },
+    { label: "Interrupt Active Kernel", meta: "Kernel", cap: "kernel:exec", run: () => interruptKernel() },
+    { label: "Toggle Debugger", meta: "Debug", cap: "kernel:exec", run: () => toggleDebugDrawer() },
+    { label: "Debug Current Script / Cell", meta: "Debug", cap: "kernel:exec", run: () => startDebuggingActive() },
+    { label: "Toggle Variable Inspector", meta: "View", cap: "kernel:exec", run: () => document.getElementById("btn-toggle-vars")?.click() },
     { label: "Toggle Sidebar", meta: "Ctrl+B", run: () => document.getElementById("btn-toggle-sidebar")?.click() },
     { label: "Toggle Light / Dark Theme", meta: "View", run: () => document.getElementById("btn-theme")?.click() },
     { label: "Refresh File Explorer", meta: "Files", run: () => loadDirectory() },
   ];
+  return cmds.filter((c) => !c.cap || hasCap(c.cap));
 }
 
 let paletteFileTimer = null;
@@ -995,6 +1093,71 @@ export function initManagers() {
   });
 
 
+
+  document.getElementById("btn-open-permissions")?.addEventListener("click", openPermissionsModal);
+  document.getElementById("permissions-modal-close")?.addEventListener("click", closePermissionsModal);
+  document.getElementById("permissions-modal-overlay")?.addEventListener("click", (e) => {
+    if (e.target.id === "permissions-modal-overlay") closePermissionsModal();
+  });
+  document.getElementById("perm-reload-policy-btn")?.addEventListener("click", () => {
+    loadPermissionsPolicyEditor();
+    toast("Reloaded policy from server", "info");
+  });
+  document.getElementById("perm-save-policy-btn")?.addEventListener("click", async () => {
+    const ta = document.getElementById("perm-policy-textarea");
+    const statusEl = document.getElementById("perm-policy-status");
+    if (!ta) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(ta.value);
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Invalid JSON: ${err.message}`;
+      toast(`Invalid policy JSON: ${err.message}`, "error");
+      return;
+    }
+    try {
+      await api("/api/permissions/policy", {
+        method: "PUT",
+        body: JSON.stringify(parsed),
+      });
+      await refreshPermissions();
+      await loadPermissionsModal();
+      if (statusEl) statusEl.textContent = "Policy saved and applied live";
+      toast("Permissions policy saved & applied", "success");
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Save failed: ${err.message}`;
+      toast(`Failed to save policy: ${err.message}`, "error");
+    }
+  });
+  document.getElementById("perm-sim-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const resEl = document.getElementById("perm-sim-result");
+    const username = document.getElementById("perm-sim-user")?.value.trim() || "";
+    const groupsRaw = document.getElementById("perm-sim-groups")?.value || "";
+    const groups = groupsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const capability = document.getElementById("perm-sim-cap")?.value || "files:read";
+    const path = document.getElementById("perm-sim-path")?.value.trim() || null;
+    const service = document.getElementById("perm-sim-service")?.value.trim() || null;
+    try {
+      const resp = await api("/api/permissions/check", {
+        method: "POST",
+        body: JSON.stringify({ username, groups, capability, path, service }),
+      });
+      const d = resp.decision || {};
+      if (resEl) {
+        resEl.classList.remove("hidden", "allowed", "denied");
+        resEl.classList.add(d.allowed ? "allowed" : "denied");
+        const rolesStr = (d.roles || []).join(", ") || "none";
+        resEl.innerHTML = `<strong>${d.allowed ? "ALLOWED" : "DENIED"}</strong> · Roles: <code>${escapeHtml(rolesStr)}</code> · ${escapeHtml(d.reason || "")}`;
+      }
+    } catch (err) {
+      if (resEl) {
+        resEl.classList.remove("hidden", "allowed");
+        resEl.classList.add("denied");
+        resEl.textContent = `Evaluation failed: ${err.message}`;
+      }
+    }
+  });
 
   document.getElementById("btn-command-palette")?.addEventListener("click", () => openCommandPalette());
   document.getElementById("cmd-palette-overlay")?.addEventListener("click", (e) => {

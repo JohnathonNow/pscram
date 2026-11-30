@@ -4718,3 +4718,288 @@ html[data-theme="light"] .cluster-hint {
 .cp-diff-pre.is-cur {
   border-left: 3px solid var(--accent-orange);
 }
+
+/* =========================================================================
+ * Polyglot Cells & Built-in SQL Cells (Feature #4)
+ * ========================================================================= */
+.cell-editor-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cell-lang-select {
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  outline: none;
+  cursor: pointer;
+}
+.cell-lang-select:focus {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+.cell-lang-badge {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  letter-spacing: 0.03em;
+}
+.cell-lang-badge.lang-sql,
+.var-lang-tag.lang-sql {
+  background: rgba(34, 211, 238, 0.16);
+  color: var(--accent-cyan);
+}
+.cell-lang-badge.lang-rust,
+.var-lang-tag.lang-rust {
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--accent-orange);
+}
+.cell-lang-badge.lang-minilang,
+.var-lang-tag.lang-minilang {
+  background: rgba(192, 132, 252, 0.16);
+  color: var(--accent-purple);
+}
+.var-lang-tag {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  vertical-align: middle;
+}
+.sql-cell-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 9px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  background: rgba(34, 211, 238, 0.06);
+  font-size: 11.5px;
+}
+.sql-bar-lbl {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--accent-cyan);
+  text-transform: uppercase;
+}
+.sql-cell-db-select {
+  height: 23px;
+  max-width: 170px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  outline: none;
+}
+.sql-cell-db {
+  flex: 1 1 160px;
+  min-width: 110px;
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  outline: none;
+}
+.sql-cell-var {
+  width: 130px;
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  outline: none;
+}
+.sql-cell-db:focus,
+.sql-cell-var:focus,
+.sql-cell-db-select:focus {
+  border-color: var(--accent-cyan);
+}
+.sql-cell-write {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.sql-cell-hint {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Permissions & Access Policy UI */
+.perm-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  background: var(--bg-badge);
+  color: var(--accent);
+  text-transform: lowercase;
+}
+.perm-role-badge[data-role="viewer"],
+.perm-role-badge[data-role="app_user"] {
+  color: var(--accent-cyan);
+}
+.perm-role-badge[data-role="analyst"] {
+  color: var(--accent-amber, #f59e0b);
+}
+.perm-modal-card {
+  max-width: 860px;
+}
+.perm-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 78vh;
+  overflow-y: auto;
+}
+.perm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+}
+.perm-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.perm-caps-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.perm-cap-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+.perm-cap-pill.granted {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #34d399;
+}
+.perm-cap-pill.denied {
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.perm-roles-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.perm-role-row {
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+}
+.perm-role-row.active {
+  border-color: var(--accent);
+}
+.perm-role-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  margin-bottom: 3px;
+}
+.perm-role-caps {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.perm-admin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.perm-sim-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.perm-sim-result {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+}
+.perm-sim-result.allowed {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #34d399;
+}
+.perm-sim-result.denied {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #f87171;
+}
+.perm-policy-textarea {
+  width: 100%;
+  min-height: 220px;
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-output);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+}
+.perm-policy-textarea:focus {
+  border-color: var(--accent);
+}
+.perm-policy-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cap-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}

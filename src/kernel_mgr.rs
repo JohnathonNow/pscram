@@ -320,6 +320,37 @@ impl KernelSession {
         }
     }
 
+    pub async fn set_vars(&self, vars: BTreeMap<String, TaggedValue>) -> Result<(), String> {
+        if !self.alive.load(Ordering::SeqCst) {
+            self.start_process().await?;
+        }
+        if self.busy.load(Ordering::SeqCst) {
+            return Err("Kernel is busy".to_string());
+        }
+        match self.send_request(&KernelRequest::SetVars { vars }).await? {
+            KernelResponse::Ok { .. } => Ok(()),
+            KernelResponse::Err { message } => Err(message),
+            _ => Err("Unexpected response from set_vars".to_string()),
+        }
+    }
+
+    pub async fn get_vars(
+        &self,
+        names: Option<Vec<String>>,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Ok(BTreeMap::new());
+        }
+        if self.busy.load(Ordering::SeqCst) {
+            return Err("Kernel is busy".to_string());
+        }
+        match self.send_request(&KernelRequest::GetVars { names }).await? {
+            KernelResponse::VarsResult { vars } => Ok(vars),
+            KernelResponse::Err { message } => Err(message),
+            _ => Err("Unexpected response from get_vars".to_string()),
+        }
+    }
+
     pub async fn inspect(&self) -> Result<(Vec<VarInfo>, usize), String> {
         if !self.alive.load(Ordering::SeqCst) {
             return Ok((Vec::new(), 0));

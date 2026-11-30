@@ -11,6 +11,7 @@ mod kernel_proc;
 mod lang;
 mod log_reader;
 mod notebook;
+mod permissions;
 mod rust_kernel_proc;
 mod scheduler;
 mod secrets;
@@ -93,6 +94,14 @@ struct Cli {
     /// Master encryption key for workspace secrets vault (or set MINILANG_SECRETS_KEY)
     #[arg(long)]
     secrets_key: Option<String>,
+
+    /// Path to JSON permissions/RBAC policy file (defaults to <root>/.mlnb-permissions.json if present)
+    #[arg(long, value_name = "FILE")]
+    permissions_file: Option<PathBuf>,
+
+    /// Default RBAC role for users matching no user_roles/group_roles rule (viewer, app_user, analyst, developer, admin)
+    #[arg(long, value_name = "ROLE")]
+    default_role: Option<String>,
 }
 
 fn main() {
@@ -189,12 +198,25 @@ fn main() {
             root_canon.clone(),
             secrets.clone(),
         ));
+        let perm_engine = Arc::new(
+            permissions::PermissionEngine::open(
+                &root_canon,
+                cli.permissions_file.clone(),
+                cli.default_role.clone(),
+                auth.is_enabled(),
+            )
+            .unwrap_or_else(|e| {
+                eprintln!("Failed to initialize permissions policy: {}", e);
+                std::process::exit(1);
+            }),
+        );
 
         let state = Arc::new(api::AppState {
             files,
             kernels,
             languages,
             auth: auth.clone(),
+            permissions: perm_engine.clone(),
             agy: agy_runner.clone(),
             secrets: secrets.clone(),
             scheduler: scheduler.clone(),
@@ -226,6 +248,13 @@ fn main() {
             );
         } else {
             println!("  Auth:      disabled (pass --require-login or --require-group <GROUP> to enable)");
+        }
+        if perm_engine.is_enforced() {
+            println!(
+                "  Policy:    ENFORCED (default_role: '{}', file: {})",
+                perm_engine.get_policy().default_role,
+                perm_engine.policy_path().display()
+            );
         }
 
         axum::Server::bind(&addr)

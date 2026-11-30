@@ -20,6 +20,14 @@ pub struct NotebookCell {
     pub id: String,
     pub cell_type: String, // "code" | "markdown"
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>, // None = inherit notebook language; or "minilang" | "rust" | "sql"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_db: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_var: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_allow_write: Option<bool>,
     #[serde(default)]
     pub execution_count: Option<u64>,
     #[serde(default)]
@@ -44,6 +52,22 @@ pub struct CellOutput {
     pub memory_delta_bytes: Option<i64>,
 }
 
+impl NotebookCell {
+    pub fn new_code(source: String) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            cell_type: "code".to_string(),
+            source,
+            language: None,
+            sql_db: None,
+            sql_var: None,
+            sql_allow_write: None,
+            execution_count: None,
+            output: None,
+        }
+    }
+}
+
 impl NotebookDocument {
     pub fn empty(title: Option<String>, language: Option<&str>) -> Self {
         Self {
@@ -51,13 +75,7 @@ impl NotebookDocument {
             version: 1,
             language: language.unwrap_or("minilang").to_string(),
             title,
-            cells: vec![NotebookCell {
-                id: uuid::Uuid::new_v4().to_string(),
-                cell_type: "code".to_string(),
-                source: String::new(),
-                execution_count: None,
-                output: None,
-            }],
+            cells: vec![NotebookCell::new_code(String::new())],
         }
     }
 
@@ -73,13 +91,7 @@ impl NotebookDocument {
                 let t = line.trim();
                 if t.starts_with(":> %%") || t.starts_with("// %%") || t.starts_with("# %%") {
                     if !current.is_empty() {
-                        cells.push(NotebookCell {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            cell_type: "code".to_string(),
-                            source: current.join("\n").trim().to_string(),
-                            execution_count: None,
-                            output: None,
-                        });
+                        cells.push(NotebookCell::new_code(current.join("\n").trim().to_string()));
                         current.clear();
                     }
                 } else {
@@ -87,31 +99,13 @@ impl NotebookDocument {
                 }
             }
             if !current.is_empty() {
-                cells.push(NotebookCell {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    cell_type: "code".to_string(),
-                    source: current.join("\n").trim().to_string(),
-                    execution_count: None,
-                    output: None,
-                });
+                cells.push(NotebookCell::new_code(current.join("\n").trim().to_string()));
             }
         } else {
-            cells.push(NotebookCell {
-                id: uuid::Uuid::new_v4().to_string(),
-                cell_type: "code".to_string(),
-                source: content.to_string(),
-                execution_count: None,
-                output: None,
-            });
+            cells.push(NotebookCell::new_code(content.to_string()));
         }
         if cells.is_empty() {
-            cells.push(NotebookCell {
-                id: uuid::Uuid::new_v4().to_string(),
-                cell_type: "code".to_string(),
-                source: String::new(),
-                execution_count: None,
-                output: None,
-            });
+            cells.push(NotebookCell::new_code(String::new()));
         }
         Self {
             format: "minilang-notebook".to_string(),
@@ -185,6 +179,10 @@ mod tests {
                 id: "c1".into(),
                 cell_type: "markdown".into(),
                 source: "# Title\nSome notes".into(),
+                language: None,
+                sql_db: None,
+                sql_var: None,
+                sql_allow_write: None,
                 execution_count: None,
                 output: None,
             },
@@ -192,6 +190,10 @@ mod tests {
                 id: "c2".into(),
                 cell_type: "code".into(),
                 source: "1 + 1".into(),
+                language: None,
+                sql_db: None,
+                sql_var: None,
+                sql_allow_write: None,
                 execution_count: Some(1),
                 output: None,
             },

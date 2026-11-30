@@ -65,6 +65,7 @@ extern "C" {
         ctx: *mut c_void,
     );
     fn mlk_last_value_tagged_json(cb: MlkStdoutCb, ctx: *mut c_void);
+    fn mlk_get_var_tagged_json(name: *const c_char, cb: MlkStdoutCb, ctx: *mut c_void) -> c_int;
     fn mlk_memory_used_bytes() -> u64;
 }
 
@@ -102,6 +103,13 @@ pub enum KernelRequest {
     },
     SetEnv {
         vars: BTreeMap<String, Option<String>>,
+    },
+    SetVars {
+        vars: BTreeMap<String, TaggedValue>,
+    },
+    GetVars {
+        #[serde(default)]
+        names: Option<Vec<String>>,
     },
     Ping,
 }
@@ -175,6 +183,9 @@ pub enum KernelResponse {
     },
     CompleteResult {
         items: Vec<CompletionItem>,
+    },
+    VarsResult {
+        vars: BTreeMap<String, serde_json::Value>,
     },
     Ok {
         message: String,
@@ -754,6 +765,63 @@ pub fn run_kernel_process() -> io::Result<()> {
                 KernelResponse::Ok {
                     message: "environment updated".to_string(),
                 }
+            }
+            Ok(KernelRequest::SetVars { vars }) => {
+                let mut err_msg: Option<String> = None;
+                for (k, v) in &vars {
+                    if !is_valid_ml_ident(k) {
+                        continue;
+                    }
+                    match tagged_to_ml(v) {
+                        Ok(ml_val) => unsafe {
+                            if let Ok(cname) = CString::new(k.as_str()) {
+                                mlk_define(cname.as_ptr(), ml_val);
+                            }
+                        },
+                        Err(e) => {
+                            err_msg = Some(format!("Variable '{}': {}", k, e));
+                            break;
+                        }
+                    }
+                }
+                match err_msg {
+                    Some(message) => KernelResponse::Err { message },
+                    None => KernelResponse::Ok {
+                        message: format!("bound {} variable(s)", vars.len()),
+                    },
+                }
+            }
+            Ok(KernelRequest::GetVars { names }) => {
+                let mut out_vars = BTreeMap::new();
+                let wanted: Option<std::collections::HashSet<String>> =
+                    names.map(|list| list.into_iter().collect());
+                let all = collect_all_vars();
+                for v in all {
+                    if !v.is_user {
+                        continue;
+                    }
+                    if let Some(ref set) = wanted {
+                        if !set.contains(&v.name) {
+                            continue;
+                        }
+                    }
+                    if let Ok(cname) = CString::new(v.name.as_str()) {
+                        let mut raw = String::new();
+                        let ok = unsafe {
+                            mlk_get_var_tagged_json(
+                                cname.as_ptr(),
+                                on_tagged_json,
+                                &mut raw as *mut String as *mut c_void,
+                            )
+                        };
+                        if ok != 0 {
+                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                                out_vars.insert(v.name, parsed);
+                            }
+                        }
+                    }
+                }
+                KernelResponse::VarsResult { vars: out_vars }
             }
             Ok(KernelRequest::Eval { code, source, params }) => {
                 exec_count += 1;
