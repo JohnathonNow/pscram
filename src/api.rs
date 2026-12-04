@@ -11,6 +11,7 @@ use crate::kernel_mgr::{InvokeExecError, KernelManager};
 use crate::kernel_proc::KernelResponse;
 use crate::lang::LanguageRegistry;
 use crate::notebook::NotebookDocument;
+use crate::permissions::{Cap, PermissionEngine, PermissionsPolicy, Principal};
 use crate::scheduler::{CreateScheduleRequest, Scheduler, UpdateScheduleRequest};
 use crate::secrets::SecretsVault;
 use crate::services::{
@@ -68,6 +69,7 @@ pub struct AppState {
     pub kernels: Arc<KernelManager>,
     pub languages: Arc<LanguageRegistry>,
     pub auth: Arc<AuthManager>,
+    pub permissions: Arc<PermissionEngine>,
     pub agy: Arc<AgyRunner>,
     pub secrets: Arc<SecretsVault>,
     pub scheduler: Arc<Scheduler>,
@@ -111,6 +113,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/ui/*script", get(serve_standalone_ui))
         .route("/api/auth/me", get(api_auth_me))
         .route("/api/auth/logout-all", post(api_auth_logout_all))
+        .route("/api/permissions/me", get(api_permissions_me))
+        .route(
+            "/api/permissions/policy",
+            get(api_permissions_get_policy).put(api_permissions_put_policy),
+        )
+        .route("/api/permissions/check", post(api_permissions_check))
         .route("/api/info", get(api_info))
         .route("/api/languages", get(api_languages))
         // Deploy & Access Control API (Mounted Apps & Scoped API Keys)
@@ -137,6 +145,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/file/zip", get(api_zip_folder))
         .route("/api/log", get(api_read_log))
+        .route("/api/sqlite/list", get(api_sqlite_list))
         .route("/api/sqlite/schema", get(api_sqlite_schema))
         .route("/api/sqlite/query", post(api_sqlite_query))
         .route("/api/sqlite/cluster", post(api_sqlite_cluster))
@@ -149,6 +158,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/notebook/to-script", post(api_notebook_to_script))
         .route("/api/notebook/checkpoints", get(api_list_checkpoints).post(api_create_checkpoint))
         .route("/api/notebook/checkpoints/:id", get(api_get_checkpoint).delete(api_delete_checkpoint))
+        .route("/api/notebook/sql", post(api_notebook_sql))
         // Custom script invocation API
         .route("/invoke", post(api_invoke_root))
         .route(
@@ -166,6 +176,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/kernels/:id/interrupt", post(api_kernel_interrupt))
         .route("/api/kernels/:id/restart", post(api_kernel_restart))
         .route("/api/kernels/:id/inspect", get(api_kernel_inspect))
+        .route("/api/kernels/:id/vars", get(api_kernel_get_vars).post(api_kernel_set_vars))
+        .route("/api/kernels/:id/sync-vars", post(api_kernel_sync_vars))
         .route("/api/kernels/:id/complete", post(api_kernel_complete))
         .route("/api/kernels/:id/chdir", post(api_kernel_chdir))
         // Encrypted Secrets Vault API
@@ -290,15 +302,302 @@ fn attach_cors_if_configured(
     }
 }
 
+fn forbidden_cap_response(cap: Cap, reason: String) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": reason,
+            "code": "permission_denied",
+            "capability": cap.as_str(),
+        })),
+    )
+        .into_response()
+}
+
+fn check_path_cap(st: &AppState, principal: &Principal, cap: Cap, path: &str) -> Result<(), Response> {
+    st.permissions
+        .authorize(principal, cap, Some(path), None)
+        .map_err(|reason| forbidden_cap_response(cap, reason))
+}
+
+fn extract_query_param(query: Option<&str>, key: &str) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(percent_decode(v));
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Ok(h1), Ok(h2)) = (
+                std::str::from_utf8(&bytes[i + 1..i + 2]),
+                std::str::from_utf8(&bytes[i + 2..i + 3]),
+            ) {
+                if let Ok(b) = u8::from_str_radix(&format!("{}{}", h1, h2), 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Route-level capability enforcement.
+/// Note: JSON-body endpoints whose target path is inside the request body
+/// (`PUT /api/file`, `POST /api/file/{new,rename,copy}`, `POST /api/notebook/{checkpoints,sql}`,
+/// `POST /api/sqlite/{query,cluster}`, `POST /invoke*`) also enforce path-scoped rules in their
+/// handlers so scoped `path_rules` work seamlessly.
+fn authorize_route(
+    perms: &PermissionEngine,
+    principal: &Principal,
+    method: &axum::http::Method,
+    path: &str,
+    query: Option<&str>,
+) -> Result<(), Response> {
+    if matches!(principal, Principal::Internal) || !perms.is_enforced() {
+        return Ok(());
+    }
+
+    // Always-open endpoints for authenticated callers
+    if matches!(
+        path,
+        "/api/auth/me"
+            | "/api/auth/logout-all"
+            | "/api/permissions/me"
+            | "/api/info"
+            | "/api/languages"
+            | "/api/agy/status"
+    ) {
+        return Ok(());
+    }
+
+    // Permissions, Deploy & Scoped API Keys admin endpoints
+    if path == "/api/permissions/policy"
+        || path == "/api/permissions/check"
+        || path == "/api/deploy/apps"
+        || path.starts_with("/api/deploy/apps/")
+        || path == "/api/access/keys"
+        || path.starts_with("/api/access/keys/")
+    {
+        return perms
+            .authorize(principal, Cap::AdminPolicy, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::AdminPolicy, r));
+    }
+
+    // Standalone UI routes
+    if let Some(script) = path.strip_prefix("/ui/") {
+        let dec = percent_decode(script);
+        return perms
+            .authorize(principal, Cap::UiView, Some(&dec), None)
+            .map_err(|r| forbidden_cap_response(Cap::UiView, r));
+    }
+    if path == "/api/uis" {
+        return perms
+            .authorize(principal, Cap::UiView, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::UiView, r));
+    }
+
+    // Invoke routes: path-level enforcement happens in `execute_invoke` once script is resolved
+    if path == "/invoke" || path.starts_with("/invoke/") {
+        return Ok(());
+    }
+    if path == "/api/scripts" {
+        return perms
+            .authorize(principal, Cap::InvokeCall, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::InvokeCall, r));
+    }
+
+    // Kernels & Debugger
+    if path == "/api/kernels" || path.starts_with("/api/kernels/") || path.starts_with("/api/debug/") {
+        return perms
+            .authorize(principal, Cap::KernelExec, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::KernelExec, r));
+    }
+
+    // Secrets Vault
+    if path == "/api/secrets" {
+        return perms
+            .authorize(principal, Cap::SecretsRead, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::SecretsRead, r));
+    }
+    if path.starts_with("/api/secrets/") {
+        return perms
+            .authorize(principal, Cap::SecretsWrite, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::SecretsWrite, r));
+    }
+
+    // Schedules
+    if path == "/api/schedules" || path.starts_with("/api/schedules/") {
+        return perms
+            .authorize(principal, Cap::SchedulesManage, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::SchedulesManage, r));
+    }
+
+    // Background Jobs
+    if path == "/api/jobs" || path.starts_with("/api/jobs/") {
+        return perms
+            .authorize(principal, Cap::JobsManage, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::JobsManage, r));
+    }
+
+    // Background Services & Message Bus
+    if path == "/api/services" {
+        if *method == axum::http::Method::GET {
+            if perms.authorize(principal, Cap::ServicesManage, None, None).is_ok()
+                || perms.authorize(principal, Cap::ServicesUse, None, None).is_ok()
+            {
+                return Ok(());
+            }
+            return Err(forbidden_cap_response(
+                Cap::ServicesUse,
+                "Permission denied: requires 'services:use' or 'services:manage'".to_string(),
+            ));
+        }
+        return perms
+            .authorize(principal, Cap::ServicesManage, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::ServicesManage, r));
+    }
+    if let Some(rest) = path.strip_prefix("/api/services/") {
+        if rest.starts_with("bus/") {
+            return perms
+                .authorize(principal, Cap::ServicesManage, None, None)
+                .map_err(|r| forbidden_cap_response(Cap::ServicesManage, r));
+        }
+        let mut parts = rest.splitn(2, '/');
+        let svc_name = percent_decode(parts.next().unwrap_or(""));
+        let action = parts.next().unwrap_or("");
+        let cap = if matches!(action, "send" | "call" | "events") {
+            Cap::ServicesUse
+        } else {
+            Cap::ServicesManage
+        };
+        return perms
+            .authorize(principal, cap, None, Some(&svc_name))
+            .map_err(|r| forbidden_cap_response(cap, r));
+    }
+
+    // Google Antigravity (`agy`)
+    if path.starts_with("/api/agy/") {
+        return perms
+            .authorize(principal, Cap::AiUse, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::AiUse, r));
+    }
+
+    // SQLite & SQL cells (POST query/cluster/sql enforce path + write cap inside handlers)
+    if path == "/api/sqlite/list" {
+        return perms
+            .authorize(principal, Cap::SqlRead, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::SqlRead, r));
+    }
+    if path == "/api/sqlite/schema" {
+        let p = extract_query_param(query, "path");
+        return perms
+            .authorize(principal, Cap::SqlRead, p.as_deref(), None)
+            .map_err(|r| forbidden_cap_response(Cap::SqlRead, r));
+    }
+    if matches!(path, "/api/sqlite/query" | "/api/sqlite/cluster" | "/api/notebook/sql") {
+        return Ok(());
+    }
+
+    // File & Notebook routes
+    if matches!(path, "/api/files" | "/api/files/search" | "/api/files/grep") {
+        let p = extract_query_param(query, "path");
+        let p_opt = p.as_deref().filter(|s| !s.is_empty());
+        return perms
+            .authorize(principal, Cap::FilesRead, p_opt, None)
+            .map_err(|r| forbidden_cap_response(Cap::FilesRead, r));
+    }
+    if matches!(path, "/api/file/raw" | "/api/file/zip" | "/api/log") {
+        let p = extract_query_param(query, "path");
+        return perms
+            .authorize(principal, Cap::FilesRead, p.as_deref(), None)
+            .map_err(|r| forbidden_cap_response(Cap::FilesRead, r));
+    }
+    if path == "/api/file/upload" {
+        let dir = extract_query_param(query, "dir").unwrap_or_default();
+        let name = extract_query_param(query, "name").unwrap_or_default();
+        let target = if dir.is_empty() {
+            name
+        } else if name.is_empty() {
+            format!("{}/upload", dir.trim_end_matches('/'))
+        } else {
+            format!("{}/{}", dir.trim_end_matches('/'), name)
+        };
+        return perms
+            .authorize(
+                principal,
+                Cap::FilesWrite,
+                if target.is_empty() { None } else { Some(target.as_str()) },
+                None,
+            )
+            .map_err(|r| forbidden_cap_response(Cap::FilesWrite, r));
+    }
+    if path == "/api/file" {
+        if *method == axum::http::Method::GET {
+            let p = extract_query_param(query, "path");
+            return perms
+                .authorize(principal, Cap::FilesRead, p.as_deref(), None)
+                .map_err(|r| forbidden_cap_response(Cap::FilesRead, r));
+        }
+        if *method == axum::http::Method::DELETE {
+            let p = extract_query_param(query, "path");
+            return perms
+                .authorize(principal, Cap::FilesDelete, p.as_deref(), None)
+                .map_err(|r| forbidden_cap_response(Cap::FilesDelete, r));
+        }
+        // PUT /api/file checked in handler with body.path
+        return Ok(());
+    }
+    if matches!(path, "/api/file/new" | "/api/file/rename" | "/api/file/copy") {
+        return Ok(());
+    }
+    if path == "/api/notebook/checkpoints" || path.starts_with("/api/notebook/checkpoints/") {
+        if *method == axum::http::Method::GET {
+            let p = extract_query_param(query, "path");
+            return perms
+                .authorize(principal, Cap::FilesRead, p.as_deref(), None)
+                .map_err(|r| forbidden_cap_response(Cap::FilesRead, r));
+        }
+        if *method == axum::http::Method::DELETE {
+            let p = extract_query_param(query, "path");
+            return perms
+                .authorize(principal, Cap::FilesWrite, p.as_deref(), None)
+                .map_err(|r| forbidden_cap_response(Cap::FilesWrite, r));
+        }
+        // POST checked in handler with body.path
+        return Ok(());
+    }
+    if path.starts_with("/api/notebook/") {
+        return perms
+            .authorize(principal, Cap::FilesRead, None, None)
+            .map_err(|r| forbidden_cap_response(Cap::FilesRead, r));
+    }
+
+    Ok(())
+}
+
 async fn auth_middleware<B>(
     State(st): State<Arc<AppState>>,
     mut req: Request<B>,
     next: Next<B>,
 ) -> Response {
-    if !st.auth.is_enabled() {
-        return next.run(req).await;
-    }
-
     // Allow CORS preflight requests on /apps/* and /invoke/* to reach the OPTIONS handlers
     if req.method() == Method::OPTIONS
         && (req.uri().path().starts_with("/apps/") || req.uri().path().starts_with("/invoke/"))
@@ -306,7 +605,7 @@ async fn auth_middleware<B>(
         return next.run(req).await;
     }
 
-    // Allow internal loopback calls from server-spawned kernels (e.g. Minilang `jobs` module)
+    // 1. Internal loopback calls from server-spawned kernels (e.g. Minilang `jobs`, `service`, `agy`)
     if let Some(tok) = req
         .headers()
         .get("x-internal-token")
@@ -320,6 +619,7 @@ async fn auth_middleware<B>(
                 diff |= x ^ y;
             }
             if diff == 0 {
+                req.extensions_mut().insert(Principal::Internal);
                 return next.run(req).await;
             }
         }
@@ -332,45 +632,124 @@ async fn auth_middleware<B>(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    // 1. Check Scoped API Key (X-API-Key, Authorization: Bearer mlk_..., or ?api_key=...)
-    if let Some(raw_key) = deploy::extract_api_key(req.headers(), req.uri().query()) {
-        match st.deploy.verify_api_key(&raw_key) {
-            Ok(auth_key) => {
-                if st.deploy.api_key_allows(&auth_key, &action) {
-                    req.extensions_mut().insert(auth_key);
+    // 2. Check Scoped API Key (X-API-Key, Authorization: Bearer mlk_..., or ?api_key=...)
+    if st.auth.is_enabled() || st.permissions.is_enforced() {
+        if let Some(raw_key) = deploy::extract_api_key(req.headers(), req.uri().query()) {
+            match st.deploy.verify_api_key(&raw_key) {
+                Ok(auth_key) => {
+                    if st.deploy.api_key_allows(&auth_key, &action) {
+                        req.extensions_mut().insert(auth_key);
+                        req.extensions_mut().insert(Principal::Internal);
+                        return next.run(req).await;
+                    }
+                    let mut resp = (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error": "API key does not grant scope for this resource.",
+                            "code": "insufficient_scope",
+                            "auth_required": false,
+                        })),
+                    )
+                        .into_response();
+                    attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
+                    return resp;
+                }
+                Err(verify_err) => {
+                    // If an explicit invalid/revoked/expired API key was presented, reject it
+                    // (even on public routes so misconfigured keys fail loudly).
+                    let (code, msg) = match verify_err {
+                        ApiKeyVerifyError::Revoked => {
+                            ("api_key_revoked", "API key has been disabled or revoked.")
+                        }
+                        ApiKeyVerifyError::Expired => ("api_key_expired", "API key has expired."),
+                        ApiKeyVerifyError::Invalid => ("invalid_api_key", "Invalid API key."),
+                    };
+                    let mut resp = (
+                        StatusCode::UNAUTHORIZED,
+                        [(
+                            header::WWW_AUTHENTICATE,
+                            "Bearer realm=\"minilang-notebook\"",
+                        )],
+                        Json(json!({
+                            "error": msg,
+                            "code": code,
+                            "auth_required": true,
+                        })),
+                    )
+                        .into_response();
+                    attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
+                    return resp;
+                }
+            }
+        }
+    }
+
+    // 3. Check PAM Bearer JWT / Cookie (supported both when --require-login is on
+    //    and optionally when policy enforcement is active without PAM login)
+    let token = auth::extract_access_token(req.headers(), req.uri().query());
+    let principal = if !st.auth.is_enabled() {
+        match token.and_then(|t| st.auth.verify_access_token(&t).ok()) {
+            Some(user) => {
+                req.extensions_mut().insert(user.clone());
+                Principal::User(user)
+            }
+            None => Principal::Anonymous,
+        }
+    } else {
+        let auth_res = match token {
+            Some(t) => st.auth.verify_access_token(&t),
+            None => Err(auth::AuthError::Unauthorized(
+                "Authentication required. Sign in via POST /api/auth/login or pass X-API-Key."
+                    .to_string(),
+            )),
+        };
+        match auth_res {
+            Ok(user) => {
+                req.extensions_mut().insert(user.clone());
+                Principal::User(user)
+            }
+            Err(err) => {
+                // 4. Per-route Public Access Policy (allows anonymous access to explicitly published
+                //    public apps, UIs, scripts, and allowlisted services — even if a stale cookie exists).
+                if st.deploy.is_action_public(&action) {
+                    req.extensions_mut().insert(Principal::Internal);
                     return next.run(req).await;
                 }
+
+                let path = req.uri().path();
+                let wants_html = req
+                    .headers()
+                    .get(header::ACCEPT)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.contains("text/html"))
+                    .unwrap_or(false);
+                if (path.starts_with("/ui/") || path.starts_with("/apps/")) && wants_html {
+                    let target = req
+                        .uri()
+                        .path_and_query()
+                        .map(|pq| pq.as_str())
+                        .unwrap_or(path);
+                    let encoded: String = target
+                        .bytes()
+                        .flat_map(|b| match b {
+                            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                                vec![b as char]
+                            }
+                            _ => format!("%{:02X}", b).chars().collect(),
+                        })
+                        .collect();
+                    return Redirect::temporary(&format!("/?next={}", encoded)).into_response();
+                }
+
                 let mut resp = (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": "API key does not grant scope for this resource.",
-                        "code": "insufficient_scope",
-                        "auth_required": false,
-                    })),
-                )
-                    .into_response();
-                attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
-                return resp;
-            }
-            Err(verify_err) => {
-                // If an explicit invalid/revoked/expired API key was presented, reject it
-                // (even on public routes so misconfigured keys fail loudly).
-                let (code, msg) = match verify_err {
-                    ApiKeyVerifyError::Revoked => {
-                        ("api_key_revoked", "API key has been disabled or revoked.")
-                    }
-                    ApiKeyVerifyError::Expired => ("api_key_expired", "API key has expired."),
-                    ApiKeyVerifyError::Invalid => ("invalid_api_key", "Invalid API key."),
-                };
-                let mut resp = (
-                    StatusCode::UNAUTHORIZED,
+                    err.status_code(),
                     [(
                         header::WWW_AUTHENTICATE,
                         "Bearer realm=\"minilang-notebook\"",
                     )],
                     Json(json!({
-                        "error": msg,
-                        "code": code,
+                        "error": err.message(),
+                        "code": err.code(),
                         "auth_required": true,
                     })),
                 )
@@ -379,72 +758,28 @@ async fn auth_middleware<B>(
                 return resp;
             }
         }
-    }
-
-    // 2. Check PAM Bearer JWT / Cookie
-    let token = auth::extract_access_token(req.headers(), req.uri().query());
-    let auth_res = match token {
-        Some(t) => st.auth.verify_access_token(&t),
-        None => Err(auth::AuthError::Unauthorized(
-            "Authentication required. Sign in via POST /api/auth/login or pass X-API-Key."
-                .to_string(),
-        )),
     };
 
-    match auth_res {
-        Ok(user) => {
-            req.extensions_mut().insert(user);
-            next.run(req).await
-        }
-        Err(err) => {
-            // 3. Per-route Public Access Policy (allows anonymous access to explicitly published
-            //    public apps, UIs, scripts, and allowlisted services — even if a stale cookie exists).
-            if st.deploy.is_action_public(&action) {
-                return next.run(req).await;
-            }
-
-            let path = req.uri().path();
-            let wants_html = req
-                .headers()
-                .get(header::ACCEPT)
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.contains("text/html"))
-                .unwrap_or(false);
-            if (path.starts_with("/ui/") || path.starts_with("/apps/")) && wants_html {
-                let target = req
-                    .uri()
-                    .path_and_query()
-                    .map(|pq| pq.as_str())
-                    .unwrap_or(path);
-                let encoded: String = target
-                    .bytes()
-                    .flat_map(|b| match b {
-                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                            vec![b as char]
-                        }
-                        _ => format!("%{:02X}", b).chars().collect(),
-                    })
-                    .collect();
-                return Redirect::temporary(&format!("/?next={}", encoded)).into_response();
-            }
-
-            let mut resp = (
-                err.status_code(),
-                [(
-                    header::WWW_AUTHENTICATE,
-                    "Bearer realm=\"minilang-notebook\"",
-                )],
-                Json(json!({
-                    "error": err.message(),
-                    "code": err.code(),
-                    "auth_required": true,
-                })),
-            )
-                .into_response();
-            attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
-            resp
-        }
+    // Explicitly published public apps/UIs/scripts/services bypass RBAC role restrictions
+    if st.deploy.is_action_public(&action) {
+        req.extensions_mut().insert(Principal::Internal);
+        return next.run(req).await;
     }
+
+    // 5. Enforce route-level capability policy
+    if let Err(mut resp) = authorize_route(
+        &st.permissions,
+        &principal,
+        req.method(),
+        req.uri().path(),
+        req.uri().query(),
+    ) {
+        attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
+        return resp;
+    }
+
+    req.extensions_mut().insert(principal);
+    next.run(req).await
 }
 
 fn load_asset(web_dir: &Option<PathBuf>, filename: &str, fallback: &'static str) -> String {
@@ -606,6 +941,7 @@ fn resolve_ui_file(files: &FileStore, requested: &str) -> Result<(String, PathBu
 
 async fn render_standalone_ui(
     st: &Arc<AppState>,
+    principal: &Principal,
     target_script: &str,
     deployed_app: Option<&DeployedApp>,
     api_key_for_page: Option<String>,
@@ -616,6 +952,9 @@ async fn render_standalone_ui(
             return (status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], msg).into_response();
         }
     };
+    if let Err(resp) = check_path_cap(st, principal, Cap::UiView, &rel_path) {
+        return resp;
+    }
     let code = match std::fs::read_to_string(&abs_path) {
         Ok(c) => c,
         Err(e) => {
@@ -735,11 +1074,12 @@ async fn render_standalone_ui(
 
 async fn serve_standalone_ui(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Path(script): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let api_key = q.get("api_key").cloned().filter(|s| !s.is_empty());
-    render_standalone_ui(&st, &script, None, api_key).await
+    render_standalone_ui(&st, &principal.0, &script, None, api_key).await
 }
 
 async fn compile_ui_source(
@@ -798,6 +1138,7 @@ async fn api_info(State(st): State<Arc<AppState>>) -> Response {
         "languages": st.languages.list_info(),
         "auth_required": st.auth.is_enabled(),
         "required_group": st.auth.required_group(),
+        "permissions_enforced": st.permissions.is_enforced(),
         "agy": st.agy.status(),
         "root_name": root_name,
         "root_path": st.files.root().display().to_string(),
@@ -820,11 +1161,17 @@ async fn api_auth_status(
     } else {
         true
     };
+    let principal = match &user {
+        Some(u) => Principal::User(u.clone()),
+        None => Principal::Anonymous,
+    };
+    let permissions = st.permissions.resolve_identity(&principal);
     Json(json!({
         "auth_required": st.auth.is_enabled(),
         "required_group": st.auth.required_group(),
         "authenticated": authenticated,
         "user": user,
+        "permissions": permissions,
         "access_token_ttl": st.auth.access_token_ttl(),
         "refresh_token_ttl": st.auth.refresh_token_ttl(),
     }))
@@ -938,8 +1285,10 @@ async fn api_auth_logout(
 
 async fn api_auth_me(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     user: Option<Extension<AuthenticatedUser>>,
 ) -> Response {
+    let permissions = st.permissions.resolve_identity(&principal.0);
     match user {
         Some(Extension(u)) => {
             let active_sessions = st.auth.active_sessions_for_user(&u.username);
@@ -947,6 +1296,7 @@ async fn api_auth_me(
                 "auth_required": st.auth.is_enabled(),
                 "authenticated": true,
                 "user": u,
+                "permissions": permissions,
                 "active_sessions": active_sessions,
             }))
             .into_response()
@@ -955,10 +1305,89 @@ async fn api_auth_me(
             "auth_required": st.auth.is_enabled(),
             "authenticated": !st.auth.is_enabled(),
             "user": null,
+            "permissions": permissions,
             "active_sessions": 0,
         }))
         .into_response(),
     }
+}
+
+// --- Permissions / RBAC Policy Routes (Phase 1) ---
+
+async fn api_permissions_me(
+    State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
+) -> Response {
+    let identity = st.permissions.resolve_identity(&principal.0);
+    Json(json!({
+        "ok": true,
+        "permissions": identity,
+        "builtin_roles": crate::permissions::builtin_roles_summary(),
+        "all_capabilities": Cap::ALL.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+async fn api_permissions_get_policy(State(st): State<Arc<AppState>>) -> Response {
+    Json(json!({
+        "ok": true,
+        "enforced": st.permissions.is_enforced(),
+        "policy_path": st.permissions.policy_path().display().to_string(),
+        "policy": st.permissions.get_policy(),
+        "builtin_roles": crate::permissions::builtin_roles_summary(),
+        "all_capabilities": Cap::ALL.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+async fn api_permissions_put_policy(
+    State(st): State<Arc<AppState>>,
+    Json(policy): Json<PermissionsPolicy>,
+) -> Response {
+    match st.permissions.update_policy(policy.clone()) {
+        Ok(()) => Json(json!({
+            "ok": true,
+            "policy": st.permissions.get_policy(),
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PolicyCheckBody {
+    username: String,
+    #[serde(default)]
+    groups: Vec<String>,
+    capability: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    service: Option<String>,
+}
+
+async fn api_permissions_check(
+    State(st): State<Arc<AppState>>,
+    Json(body): Json<PolicyCheckBody>,
+) -> Response {
+    let Some(cap) = Cap::parse(&body.capability) else {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            format!("Unknown capability '{}'", body.capability),
+        );
+    };
+    let decision = st.permissions.evaluate_for(
+        body.username.trim(),
+        &body.groups,
+        cap,
+        body.path.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        body.service.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    );
+    Json(json!({
+        "ok": true,
+        "decision": decision,
+    }))
+    .into_response()
 }
 
 async fn api_auth_logout_all(
@@ -992,10 +1421,20 @@ struct ListFilesQuery {
 
 async fn api_list_files(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Query(q): Query<ListFilesQuery>,
 ) -> Response {
     match st.files.list_dir(&q.path, q.show_hidden) {
-        Ok(listing) => Json(listing).into_response(),
+        Ok(mut listing) => {
+            if st.permissions.is_enforced() {
+                listing.entries.retain(|e| {
+                    st.permissions
+                        .authorize(&principal.0, Cap::FilesRead, Some(&e.path), None)
+                        .is_ok()
+                });
+            }
+            Json(listing).into_response()
+        }
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -1007,9 +1446,17 @@ struct SearchQuery {
 
 async fn api_search_files(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Query(q): Query<SearchQuery>,
 ) -> Response {
-    let entries = st.files.search_files(&q.q, 100);
+    let mut entries = st.files.search_files(&q.q, 100);
+    if st.permissions.is_enforced() {
+        entries.retain(|e| {
+            st.permissions
+                .authorize(&principal.0, Cap::FilesRead, Some(&e.path), None)
+                .is_ok()
+        });
+    }
     Json(json!({ "entries": entries })).into_response()
 }
 
@@ -1121,8 +1568,12 @@ struct WriteFileBody {
 
 async fn api_write_file(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Json(body): Json<WriteFileBody>,
 ) -> Response {
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::FilesWrite, &body.path) {
+        return resp;
+    }
     match st.files.write_file(&body.path, &body.content) {
         Ok(saved_path) => Json(json!({ "ok": true, "path": saved_path })).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
@@ -1144,8 +1595,12 @@ fn default_kind() -> String {
 
 async fn api_create_file(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Json(body): Json<CreateFileBody>,
 ) -> Response {
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::FilesWrite, &body.path) {
+        return resp;
+    }
     match st
         .files
         .create_entry(&body.path, &body.kind, body.language.as_deref())
@@ -1163,8 +1618,15 @@ struct RenameBody {
 
 async fn api_rename_file(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Json(body): Json<RenameBody>,
 ) -> Response {
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::FilesWrite, &body.from) {
+        return resp;
+    }
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::FilesWrite, &body.to) {
+        return resp;
+    }
     match st.files.rename_entry(&body.from, &body.to) {
         Ok(new_path) => Json(json!({ "ok": true, "path": new_path })).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
@@ -1182,8 +1644,24 @@ struct CopyBody {
 
 async fn api_copy_file(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Json(body): Json<CopyBody>,
 ) -> Response {
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::FilesRead, &body.from) {
+        return resp;
+    }
+    let dst_check = if body.to_dir.is_empty() {
+        body.name.clone().unwrap_or_else(|| body.from.clone())
+    } else {
+        format!(
+            "{}/{}",
+            body.to_dir.trim_end_matches('/'),
+            body.name.as_deref().unwrap_or("copy")
+        )
+    };
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::FilesWrite, &dst_check) {
+        return resp;
+    }
     match st.files.copy_entry(&body.from, &body.to_dir, body.name.as_deref()) {
         Ok(new_path) => Json(json!({ "ok": true, "path": new_path })).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
@@ -1382,6 +1860,132 @@ async fn api_kernel_inspect(
     }
 }
 
+fn tagged_json_to_plain(v: &serde_json::Value) -> serde_json::Value {
+    let Some(obj) = v.as_object() else {
+        return v.clone();
+    };
+    let Some(ty) = obj.get("type").and_then(|t| t.as_str()) else {
+        return v.clone();
+    };
+    match ty {
+        "nil" => serde_json::Value::Null,
+        "boolean" | "integer" | "real" | "string" | "symbol" | "time" | "uuid" | "bytes" => {
+            obj.get("value").cloned().unwrap_or(serde_json::Value::Null)
+        }
+        "list" | "tuple" | "set" => {
+            let arr = obj
+                .get("value")
+                .and_then(|x| x.as_array())
+                .map(|items| items.iter().map(tagged_json_to_plain).collect())
+                .unwrap_or_default();
+            serde_json::Value::Array(arr)
+        }
+        "map" => {
+            if let Some(m) = obj.get("value").and_then(|x| x.as_object()) {
+                let mut out = serde_json::Map::new();
+                for (k, val) in m {
+                    out.insert(k.clone(), tagged_json_to_plain(val));
+                }
+                serde_json::Value::Object(out)
+            } else {
+                obj.get("value").cloned().unwrap_or(serde_json::Value::Null)
+            }
+        }
+        _ => obj.get("value").cloned().unwrap_or(serde_json::Value::Null),
+    }
+}
+
+async fn api_kernel_get_vars(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let session = match st.kernels.get(&id).await {
+        Some(s) => s,
+        None => return api_err(StatusCode::NOT_FOUND, "Kernel not found"),
+    };
+    match session.get_vars(None).await {
+        Ok(vars) => {
+            let mut plain = serde_json::Map::new();
+            for (k, v) in &vars {
+                plain.insert(k.clone(), tagged_json_to_plain(v));
+            }
+            Json(json!({ "ok": true, "vars": vars, "plain": plain })).into_response()
+        }
+        Err(e) => api_err(StatusCode::CONFLICT, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetVarsBody {
+    vars: serde_json::Value,
+}
+
+async fn api_kernel_set_vars(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<SetVarsBody>,
+) -> Response {
+    let Some(obj) = body.vars.as_object() else {
+        return api_err(StatusCode::BAD_REQUEST, "'vars' must be a JSON object");
+    };
+    let mut mapped = BTreeMap::new();
+    for (k, v) in obj {
+        mapped.insert(k.clone(), crate::jobs::json_to_tagged_value(v));
+    }
+    let session = match st.kernels.get(&id).await {
+        Some(s) => s,
+        None => return api_err(StatusCode::NOT_FOUND, "Kernel not found"),
+    };
+    match session.set_vars(mapped).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SyncVarsBody {
+    from_kernel_id: String,
+    #[serde(default)]
+    names: Option<Vec<String>>,
+}
+
+async fn api_kernel_sync_vars(
+    State(st): State<Arc<AppState>>,
+    Path(target_id): Path<String>,
+    Json(body): Json<SyncVarsBody>,
+) -> Response {
+    let Some(src) = st.kernels.get(&body.from_kernel_id).await else {
+        return Json(json!({ "ok": true, "synced": 0, "names": [] })).into_response();
+    };
+    let Some(dst) = st.kernels.get(&target_id).await else {
+        return api_err(StatusCode::NOT_FOUND, "Target kernel not found");
+    };
+    let raw_vars = match src.get_vars(body.names).await {
+        Ok(v) => v,
+        Err(e) => return api_err(StatusCode::CONFLICT, e),
+    };
+    if raw_vars.is_empty() {
+        return Json(json!({ "ok": true, "synced": 0, "names": [] })).into_response();
+    }
+    let mut to_bind = BTreeMap::new();
+    let mut synced_names = Vec::new();
+    for (k, v) in raw_vars {
+        let tv = serde_json::from_value::<TaggedValue>(v.clone())
+            .unwrap_or_else(|_| crate::jobs::json_to_tagged_value(&v));
+        synced_names.push(k.clone());
+        to_bind.insert(k, tv);
+    }
+    match dst.set_vars(to_bind).await {
+        Ok(()) => Json(json!({
+            "ok": true,
+            "synced": synced_names.len(),
+            "names": synced_names,
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 #[derive(Deserialize)]
 struct CompleteBody {
     prefix: String,
@@ -1541,6 +2145,7 @@ fn resolve_invocable_script(
 
 async fn execute_invoke(
     st: Arc<AppState>,
+    principal: &Principal,
     script_path: String,
     params: BTreeMap<String, TaggedValue>,
     args: Vec<TaggedValue>,
@@ -1552,6 +2157,9 @@ async fn execute_invoke(
             Ok(t) => t,
             Err((status, msg)) => return api_err(status, msg),
         };
+    if let Err(resp) = check_path_cap(&st, principal, Cap::InvokeCall, &rel_path) {
+        return resp;
+    }
 
     let code = match std::fs::read_to_string(&abs_path) {
         Ok(c) => c,
@@ -1621,6 +2229,7 @@ async fn execute_invoke(
 
 async fn api_invoke_root(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     raw_body: String,
 ) -> Response {
     let body: InvokeRequestBody = match serde_json::from_str(&raw_body) {
@@ -1636,11 +2245,12 @@ async fn api_invoke_root(
             );
         }
     };
-    execute_invoke(st, script, body.params, body.args, body.function, body.timeout_ms).await
+    execute_invoke(st, &principal.0, script, body.params, body.args, body.function, body.timeout_ms).await
 }
 
 async fn api_invoke_path(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Path(script): Path<String>,
     headers: HeaderMap,
     raw_body: String,
@@ -1681,6 +2291,7 @@ async fn api_invoke_path(
     };
     let mut resp = execute_invoke(
         st.clone(),
+        &principal.0,
         script,
         body.params,
         body.args,
@@ -1714,14 +2325,24 @@ async fn api_invoke_options(
     StatusCode::FORBIDDEN.into_response()
 }
 
-async fn api_list_scripts(State(st): State<Arc<AppState>>) -> Response {
+async fn api_list_scripts(
+    State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
+) -> Response {
     let mut entries = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for ext in st.languages.all_script_extensions() {
         let dot_ext = format!(".{}", ext);
         for e in st.files.search_files(&dot_ext, 200) {
             if e.kind == "file" && e.extension == ext && seen.insert(e.path.clone()) {
-                entries.push(e);
+                if !st.permissions.is_enforced()
+                    || st
+                        .permissions
+                        .authorize(&principal.0, Cap::InvokeCall, Some(&e.path), None)
+                        .is_ok()
+                {
+                    entries.push(e);
+                }
             }
         }
     }
@@ -1734,9 +2355,20 @@ async fn api_list_scripts(State(st): State<Arc<AppState>>) -> Response {
     Json(json!({ "scripts": entries })).into_response()
 }
 
-async fn api_list_uis(State(st): State<Arc<AppState>>) -> Response {
+async fn api_list_uis(
+    State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
+) -> Response {
     let mut entries = st.files.search_files(".ui", 200);
-    entries.retain(|e| e.kind == "file" && e.is_ui);
+    entries.retain(|e| {
+        e.kind == "file"
+            && e.is_ui
+            && (!st.permissions.is_enforced()
+                || st
+                    .permissions
+                    .authorize(&principal.0, Cap::UiView, Some(&e.path), None)
+                    .is_ok())
+    });
     entries.sort_by(|a, b| {
         let a_uis = a.path.starts_with("uis/");
         let b_uis = b.path.starts_with("uis/");
@@ -2062,12 +2694,20 @@ fn default_grep_limit() -> usize {
 
 async fn api_grep_files(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Query(q): Query<GrepQuery>,
 ) -> Response {
     let limit = q.limit.clamp(1, 500);
-    let matches = st
+    let matches: Vec<_> = st
         .files
-        .grep_workspace(&q.q, q.case, q.ext.as_deref(), limit);
+        .grep_workspace(&q.q, q.case, q.ext.as_deref(), limit)
+        .into_iter()
+        .filter(|m| {
+            st.permissions
+                .authorize(&principal.0, Cap::FilesRead, Some(&m.path), None)
+                .is_ok()
+        })
+        .collect();
     Json(json!({ "query": q.q, "count": matches.len(), "matches": matches })).into_response()
 }
 
@@ -2113,8 +2753,17 @@ fn default_sql_limit() -> usize {
 
 async fn api_sqlite_query(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Json(body): Json<SqliteQueryBody>,
 ) -> Response {
+    let cap = if body.allow_write {
+        Cap::SqlWrite
+    } else {
+        Cap::SqlRead
+    };
+    if let Err(resp) = check_path_cap(&st, &principal.0, cap, &body.path) {
+        return resp;
+    }
     let abs = match st.files.resolve_existing(&body.path) {
         Ok(p) => p,
         Err(e) => return api_err(StatusCode::NOT_FOUND, e),
@@ -2124,6 +2773,9 @@ async fn api_sqlite_query(
         .unwrap_or(&abs)
         .to_string_lossy()
         .replace('\\', "/");
+    if let Err(resp) = check_path_cap(&st, &principal.0, cap, &rel) {
+        return resp;
+    }
     match crate::sqlite_reader::run_query(&abs, &rel, &body.sql, body.limit, !body.allow_write) {
         Ok(res) => Json(res).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
@@ -2132,8 +2784,12 @@ async fn api_sqlite_query(
 
 async fn api_sqlite_cluster(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Json(body): Json<crate::cluster::SqliteClusterRequest>,
 ) -> Response {
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::SqlRead, &body.path) {
+        return resp;
+    }
     let abs = match st.files.resolve_existing(&body.path) {
         Ok(p) => p,
         Err(e) => return api_err(StatusCode::NOT_FOUND, e),
@@ -2143,10 +2799,295 @@ async fn api_sqlite_cluster(
         .unwrap_or(&abs)
         .to_string_lossy()
         .replace('\\', "/");
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::SqlRead, &rel) {
+        return resp;
+    }
     match crate::sqlite_reader::compute_cluster(&abs, &rel, &body) {
         Ok(res) => Json(res).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, e),
     }
+}
+
+fn collect_sqlite_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_s = name.to_string_lossy();
+        if name_s.starts_with('.') || name_s == "target" || name_s == "node_modules" {
+            continue;
+        }
+        if path.is_dir() {
+            collect_sqlite_files(root, &path, out);
+        } else if path.is_file() {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_lowercase())
+                .unwrap_or_default();
+            if crate::sqlite_reader::is_sqlite_ext(&ext) {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+}
+
+async fn api_sqlite_list(
+    State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
+) -> Response {
+    let mut dbs = Vec::new();
+    collect_sqlite_files(st.files.root(), st.files.root(), &mut dbs);
+    dbs.retain(|db| {
+        st.permissions
+            .authorize(&principal.0, Cap::SqlRead, Some(db), None)
+            .is_ok()
+    });
+    dbs.sort();
+    Json(json!({ "ok": true, "databases": dbs })).into_response()
+}
+
+#[derive(Deserialize)]
+struct NotebookSqlBody {
+    db: String,
+    sql: String,
+    #[serde(default = "default_sql_limit")]
+    limit: usize,
+    #[serde(default)]
+    allow_write: bool,
+    #[serde(default)]
+    assign_var: Option<String>,
+    #[serde(default)]
+    from_kernel_ids: Vec<String>,
+    #[serde(default)]
+    target_kernel_ids: Vec<String>,
+    #[serde(default)]
+    params: Option<serde_json::Value>,
+}
+
+async fn api_notebook_sql(
+    State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
+    Json(body): Json<NotebookSqlBody>,
+) -> Response {
+    let db_trimmed = body.db.trim();
+    if db_trimmed.is_empty() {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            "Select a SQLite database path (or ':memory:') for this SQL cell",
+        );
+    }
+
+    let is_memory = db_trimmed == ":memory:";
+    let cap = if body.allow_write {
+        Cap::SqlWrite
+    } else {
+        Cap::SqlRead
+    };
+    if let Err(err) = st.permissions.authorize(
+        &principal.0,
+        cap,
+        if is_memory { None } else { Some(db_trimmed) },
+        None,
+    ) {
+        return forbidden_cap_response(cap, err);
+    }
+    if body
+        .assign_var
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
+        if let Err(err) = st.permissions.authorize(&principal.0, Cap::KernelExec, None, None) {
+            return forbidden_cap_response(Cap::KernelExec, err);
+        }
+    }
+    let (abs, rel) = if is_memory {
+        (PathBuf::from(":memory:"), ":memory:".to_string())
+    } else {
+        match st.files.resolve_existing(db_trimmed) {
+            Ok(p) => {
+                let rel = p
+                    .strip_prefix(st.files.root())
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if let Err(resp) = check_path_cap(&st, &principal.0, cap, &rel) {
+                    return resp;
+                }
+                (p, rel)
+            }
+            Err(_) if body.allow_write => match st.files.resolve_new(db_trimmed) {
+                Ok(p) => {
+                    let rel = p
+                        .strip_prefix(st.files.root())
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if let Err(resp) = check_path_cap(&st, &principal.0, cap, &rel) {
+                        return resp;
+                    }
+                    if let Some(parent) = p.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    (p, rel)
+                }
+                Err(e) => return api_err(StatusCode::BAD_REQUEST, e),
+            },
+            Err(e) => return api_err(StatusCode::NOT_FOUND, e),
+        }
+    };
+
+    // Gather named SQL parameters from sibling kernels (Minilang / Rust) + explicit params
+    let mut sql_params: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    for kid in &body.from_kernel_ids {
+        if let Some(sess) = st.kernels.get(kid).await {
+            if let Ok(vars) = sess.get_vars(None).await {
+                for (k, v) in vars {
+                    sql_params.insert(k, tagged_json_to_plain(&v));
+                }
+            }
+        }
+    }
+    if let Some(serde_json::Value::Object(map)) = &body.params {
+        for (k, v) in map {
+            sql_params.insert(k.clone(), v.clone());
+        }
+    }
+
+    let read_only = !body.allow_write && !is_memory;
+    let res = match crate::sqlite_reader::run_query_with_params(
+        &abs,
+        &rel,
+        &body.sql,
+        body.limit,
+        read_only,
+        Some(&sql_params),
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            return Json(json!({
+                "type": "eval_result",
+                "execution_count": 1,
+                "stdout": "",
+                "displays": [],
+                "results": [],
+                "error": {
+                    "error_type": "SqlError",
+                    "message": e,
+                    "traceback": "",
+                },
+                "duration_ms": 0.0,
+            }))
+            .into_response();
+        }
+    };
+
+    let mut assigned_var: Option<String> = None;
+    let mut bound_targets: usize = 0;
+
+    if let Some(var_name) = body
+        .assign_var
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !crate::tagged::is_valid_ml_ident(var_name) {
+            return Json(json!({
+                "type": "eval_result",
+                "execution_count": 1,
+                "stdout": "",
+                "displays": [],
+                "results": [],
+                "error": {
+                    "error_type": "ValueError",
+                    "message": format!("Invalid target variable name '{}' (use letters, digits, underscores)", var_name),
+                    "traceback": "",
+                },
+                "duration_ms": res.duration_ms,
+            }))
+            .into_response();
+        }
+
+        // Convert SQL rows into TaggedValue::List of row maps: [{"col": val, ...}, ...]
+        let mut tagged_rows: Vec<TaggedValue> = Vec::with_capacity(res.rows.len());
+        for row in &res.rows {
+            let mut entries = Vec::with_capacity(res.columns.len());
+            for (ci, col_name) in res.columns.iter().enumerate() {
+                let cell_val = row.get(ci).unwrap_or(&serde_json::Value::Null);
+                entries.push((
+                    TaggedValue::String(col_name.clone()),
+                    crate::jobs::json_to_tagged_value(cell_val),
+                ));
+            }
+            tagged_rows.push(TaggedValue::Map(entries));
+        }
+        let rows_tv = TaggedValue::List(tagged_rows);
+        let mut bind_map = BTreeMap::new();
+        bind_map.insert(var_name.to_string(), rows_tv);
+
+        for kid in &body.target_kernel_ids {
+            if let Some(sess) = st.kernels.get(kid).await {
+                if sess.set_vars(bind_map.clone()).await.is_ok() {
+                    bound_targets += 1;
+                }
+            }
+        }
+        assigned_var = Some(var_name.to_string());
+    }
+
+    let mut displays = Vec::new();
+    let mut stdout = String::new();
+    if !res.columns.is_empty() {
+        let mut title = format!(
+            "{} · {} row{}{}",
+            rel,
+            res.row_count,
+            if res.row_count == 1 { "" } else { "s" },
+            if res.truncated { " (truncated)" } else { "" }
+        );
+        if let Some(ref vname) = assigned_var {
+            title.push_str(&format!(" → {}", vname));
+        }
+        let table_payload = json!({
+            "title": title,
+            "columns": res.columns,
+            "rows": res.rows,
+        });
+        displays.push(json!({
+            "mime": "application/vnd.minilang.table+json",
+            "data": table_payload.to_string(),
+        }));
+    } else {
+        stdout = format!(
+            "SQL statement succeeded on {} ({} row{} affected · {:.1} ms)\n",
+            rel,
+            res.changes,
+            if res.changes == 1 { "" } else { "s" },
+            res.duration_ms
+        );
+    }
+
+    Json(json!({
+        "type": "eval_result",
+        "execution_count": 1,
+        "stdout": stdout,
+        "displays": displays,
+        "results": [],
+        "error": serde_json::Value::Null,
+        "duration_ms": res.duration_ms,
+        "row_count": res.row_count,
+        "changes": res.changes,
+        "columns": res.columns,
+        "assigned_var": assigned_var,
+        "bound_targets": bound_targets,
+        "db": rel,
+    }))
+    .into_response()
 }
 
 // --- Encrypted Secrets Vault API ---
@@ -2859,8 +3800,12 @@ async fn api_list_checkpoints(
 
 async fn api_create_checkpoint(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Json(body): Json<CreateCheckpointBody>,
 ) -> Response {
+    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::FilesWrite, &body.path) {
+        return resp;
+    }
     let dir = match notebook_checkpoint_dir(&st.files, &body.path) {
         Ok(d) => d,
         Err(e) => return api_err(StatusCode::BAD_REQUEST, e),
@@ -3171,6 +4116,7 @@ fn parse_flexible_app_post_body(
 
 async fn execute_app_api_invoke(
     st: &Arc<AppState>,
+    principal: &Principal,
     app: &DeployedApp,
     params: BTreeMap<String, TaggedValue>,
     args: Vec<TaggedValue>,
@@ -3182,6 +4128,9 @@ async fn execute_app_api_invoke(
             Ok(t) => t,
             Err((status, msg)) => return api_err(status, msg),
         };
+    if let Err(resp) = check_path_cap(st, principal, Cap::InvokeCall, &rel_path) {
+        return resp;
+    }
     let code = match std::fs::read_to_string(&abs_path) {
         Ok(c) => c,
         Err(e) => {
@@ -3289,6 +4238,7 @@ async fn api_app_options(
 
 async fn api_app_get(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Path(slug): Path<String>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
@@ -3326,7 +4276,7 @@ async fn api_app_get(
     let mut resp = match app.kind {
         AppKind::Ui => {
             let api_key = q.get("api_key").cloned().filter(|s| !s.is_empty());
-            render_standalone_ui(&st, &app.target, Some(&app), api_key).await
+            render_standalone_ui(&st, &principal.0, &app.target, Some(&app), api_key).await
         }
         AppKind::Api => {
             if !app.allow_get_invoke {
@@ -3351,7 +4301,7 @@ async fn api_app_get(
                         }
                     }
                 }
-                execute_app_api_invoke(&st, &app, params, Vec::new(), function, timeout_ms).await
+                execute_app_api_invoke(&st, &principal.0, &app, params, Vec::new(), function, timeout_ms).await
             }
         }
     };
@@ -3367,6 +4317,7 @@ async fn api_app_get(
 
 async fn api_app_post(
     State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
     Path(slug): Path<String>,
     headers: HeaderMap,
     raw_body: String,
@@ -3409,7 +4360,7 @@ async fn api_app_post(
 
     let mut resp = match parse_flexible_app_post_body(&raw_body, app.function.as_deref()) {
         Ok((params, args, function, timeout_ms)) => {
-            execute_app_api_invoke(&st, &app, params, args, function, timeout_ms).await
+            execute_app_api_invoke(&st, &principal.0, &app, params, args, function, timeout_ms).await
         }
         Err(msg) => api_err(StatusCode::BAD_REQUEST, msg),
     };

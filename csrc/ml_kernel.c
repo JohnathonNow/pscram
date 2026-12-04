@@ -9,7 +9,9 @@
 #include "ml_sequence.h"
 #include "ml_stream.h"
 #include "ml_logging.h"
+#ifndef __EMSCRIPTEN__
 #include "ml_socket.h"
+#endif
 #include "ml_cbor.h"
 #include "ml_json.h"
 #include "ml_uuid.h"
@@ -22,9 +24,13 @@
 #include "ml_io.h"
 #include "ml_log.h"
 #include "ml_db.h"
+#ifndef __EMSCRIPTEN__
 #include "ml_jobs.h"
 #include "ml_service.h"
 #include "ml_ai.h"
+#else
+extern void ml_wasm_disabled_modules_init(stringmap_t *Globals);
+#endif
 #include "stringmap.h"
 
 #include <stdio.h>
@@ -854,7 +860,9 @@ void mlk_init(const char *exec_name) {
     ml_logging_init(MLGlobals);
     ml_stream_init(MLGlobals);
     ml_file_init(MLGlobals);
+#ifndef __EMSCRIPTEN__
     ml_socket_init(MLGlobals);
+#endif
     ml_cbor_init(MLGlobals);
     ml_json_init(MLGlobals);
     ml_uuid_init(MLGlobals);
@@ -905,12 +913,30 @@ void mlk_init(const char *exec_name) {
     ml_io_init(MLGlobals);
     ml_log_init(MLGlobals);
     ml_db_init(MLGlobals);
+#ifndef __EMSCRIPTEN__
     ml_jobs_init(MLGlobals);
     ml_service_init(MLGlobals);
     ml_ai_init(MLGlobals);
+#else
+    ml_wasm_disabled_modules_init(MLGlobals);
+#endif
 
     g_compiler = ml_compiler2((ml_getter_t)ml_stringmap_global_get, MLGlobals, 1);
     g_parser = ml_parser(NULL, NULL);
+}
+
+void *mlk_create_compiler(void) {
+    return (void *)ml_compiler2((ml_getter_t)ml_stringmap_global_get, MLGlobals, 1);
+}
+
+void *mlk_create_parser(void) {
+    return (void *)ml_parser(NULL, NULL);
+}
+
+void mlk_use_session(void *compiler, void *parser) {
+    g_compiler = (ml_compiler_t *)compiler;
+    g_parser = (ml_parser_t *)parser;
+    g_last_value = MLNil;
 }
 
 static void mlk_emit_error(ml_value_t *Err, mlk_error_cb error_cb, void *ctx) {
@@ -974,6 +1000,14 @@ void mlk_eval(
         State->Done = 0;
 
         ml_command_evaluate((ml_state_t *)State, g_parser, g_compiler);
+#ifdef ML_TRAMPOLINE
+        {
+            ml_scheduler_t *Scheduler = ml_context_get_static(MLRootContext, ML_SCHEDULER_INDEX);
+            while (!State->Done && Scheduler && Scheduler->fill(Scheduler)) {
+                Scheduler->run(Scheduler);
+            }
+        }
+#endif
 
         if (!State->Done || State->Value == MLEndOfInput) {
             break;
@@ -1228,6 +1262,14 @@ void mlk_call_function(
     State->Done = 0;
 
     ml_call((ml_state_t *)State, fn, (int)argc, ml_args);
+#ifdef ML_TRAMPOLINE
+    {
+        ml_scheduler_t *Scheduler = ml_context_get_static(MLRootContext, ML_SCHEDULER_INDEX);
+        while (!State->Done && Scheduler && Scheduler->fill(Scheduler)) {
+            Scheduler->run(Scheduler);
+        }
+    }
+#endif
 
     if (!State->Done || !State->Value) {
         g_last_value = MLNil;
@@ -1463,4 +1505,41 @@ void mlk_last_value_tagged_json(mlk_stdout_cb cb, void *ctx) {
     size_t len = sb->Length;
     const char *s = ml_stringbuffer_get_string(sb);
     cb(s ? s : "{\"type\":\"nil\"}", s ? len : 14, ctx);
+}
+
+static int mlk_is_serializable_data(ml_value_t *Val) {
+    if (!Val || Val == MLNil) return 1;
+    Val = ml_deref(Val);
+    if (!Val || Val == MLNil) return 1;
+    if (ml_is(Val, MLBooleanT)) return 1;
+    if (ml_is(Val, MLIntegerT)) return 1;
+    if (ml_is(Val, MLRealT)) return 1;
+    if (ml_is(Val, MLStringT)) return 1;
+    if (ml_is(Val, MLListT)) return 1;
+    if (ml_is(Val, MLTupleT)) return 1;
+    if (ml_is(Val, MLSetT)) return 1;
+    if (ml_is(Val, MLMapT)) return 1;
+    if (ml_is(Val, MLTimeT)) return 1;
+    if (ml_is(Val, MLUUIDT)) return 1;
+    if (ml_is(Val, MLAddressT)) return 1;
+    return 0;
+}
+
+int mlk_get_var_tagged_json(const char *name, mlk_stdout_cb cb, void *ctx) {
+    if (!g_compiler || !name || !cb) return 0;
+    ml_value_t *val = ml_compiler_lookup(g_compiler, name, "<vars>", 1, 0);
+    if (!val || ml_typeof(val) == MLUninitializedT) return 0;
+    if (ml_typeof(val) == MLGlobalT) {
+        val = ml_global_get(val);
+    }
+    if (!val || ml_typeof(val) == MLUninitializedT) return 0;
+    val = ml_deref(val);
+    if (ml_is_error(val) || !mlk_is_serializable_data(val)) return 0;
+    ml_stringbuffer_t sb[1] = {ML_STRINGBUFFER_INIT};
+    mlk_write_tagged_json(sb, val, 0);
+    size_t len = sb->Length;
+    const char *s = ml_stringbuffer_get_string(sb);
+    if (!s || len == 0) return 0;
+    cb(s, len, ctx);
+    return 1;
 }

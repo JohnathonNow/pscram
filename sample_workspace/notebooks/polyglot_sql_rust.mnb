@@ -1,0 +1,57 @@
+{
+  "format": "minilang-notebook",
+  "version": 1,
+  "language": "minilang",
+  "title": "polyglot_sql_rust.mnb",
+  "cells": [
+    {
+      "id": "poly-md-intro",
+      "cell_type": "markdown",
+      "source": "# Polyglot Notebook: Minilang + SQL + Rust\n\nEvery code cell in a `.mnb` notebook can pick its own language (**Minilang**, **Rust**, or **SQL**) using the selector on the cell toolbar, and variables flow seamlessly across languages:\n\n1. **SQL cells** bind `:var` parameters from Minilang/Rust kernels and assign query rows (`as: var_name`) back into both kernels.\n2. **Rust cells** read shared variables from `params` (`params.get_list(...)`, `params.get_int(...)`) and push computed values back via `export_var(\"name\", value)`.\n3. **Minilang cells** visualize and orchestrate everything with `table(...)`, `chart(...)`, and `markdown(...)`.\n\nClick **Run All** to watch data flow **SQL → Minilang → SQL (`:param`) → Rust (`export_var`) → Minilang (`chart`)**!",
+      "execution_count": null,
+      "output": null
+    },
+    {
+      "id": "poly-sql-seed",
+      "cell_type": "code",
+      "language": "sql",
+      "sql_db": "notebooks/polyglot_sales.sqlite",
+      "sql_allow_write": true,
+      "source": "-- Step 1: Create and populate a workspace SQLite database (Write enabled)\nDROP TABLE IF EXISTS sales;\nCREATE TABLE sales (\n    id INTEGER PRIMARY KEY,\n    region TEXT NOT NULL,\n    product TEXT NOT NULL,\n    quarter TEXT NOT NULL,\n    amount REAL NOT NULL,\n    units INTEGER NOT NULL\n);\nINSERT INTO sales (region, product, quarter, amount, units) VALUES\n    ('North', 'Widget Pro', 'Q4', 54000.0, 180),\n    ('South', 'Widget Pro', 'Q4', 21000.0, 70),\n    ('East',  'Sensor Kit', 'Q4', 47500.0, 190),\n    ('West',  'Edge Hub',   'Q4', 68000.0, 170),\n    ('EMEA',  'Edge Hub',   'Q4', 39200.0, 98),\n    ('North', 'Sensor Kit', 'Q3', 31000.0, 124);",
+      "execution_count": null,
+      "output": null
+    },
+    {
+      "id": "poly-ml-params",
+      "cell_type": "code",
+      "source": ":> Step 2: Define filter parameters in Minilang\nlet min_amount := 25000\nlet target_quarter := \"Q4\"\nprintln(\"Filtering\", target_quarter, \"sales >= $\" + string(min_amount))",
+      "execution_count": null,
+      "output": null
+    },
+    {
+      "id": "poly-sql-query",
+      "cell_type": "code",
+      "language": "sql",
+      "sql_db": "notebooks/polyglot_sales.sqlite",
+      "sql_var": "top_sales",
+      "source": "-- Step 3: Parameterized SQL query using :min_amount and :target_quarter\n-- Result rows are automatically assigned to `top_sales` in Minilang & Rust!\nSELECT region, product, quarter, amount, units\nFROM sales\nWHERE amount >= :min_amount AND quarter = :target_quarter\nORDER BY amount DESC;",
+      "execution_count": null,
+      "output": null
+    },
+    {
+      "id": "poly-rust-compute",
+      "cell_type": "code",
+      "language": "rust",
+      "source": "// Step 4: Crunch the SQL result rows in compiled Rust & export results back to Minilang!\nlet rows = params.get_list(\"top_sales\").unwrap_or(&[]);\nlet threshold = params.get_int(\"min_amount\").unwrap_or(0);\n\nlet mut total_revenue = 0.0_f64;\nlet mut total_units = 0_i64;\nlet mut best_region = String::new();\nlet mut best_amount = -1.0_f64;\n\nfor row in rows {\n    let amt = row.get(\"amount\").and_then(Value::as_real).unwrap_or(0.0);\n    let units = row.get(\"units\").and_then(Value::as_int).unwrap_or(0);\n    let reg = row.get(\"region\").and_then(Value::as_str).unwrap_or(\"?\");\n    total_revenue += amt;\n    total_units += units;\n    if amt > best_amount {\n        best_amount = amt;\n        best_region = reg.to_string();\n    }\n}\n\nlet avg_unit_price = if total_units > 0 { total_revenue / (total_units as f64) } else { 0.0 };\n\n// Export computed values back to Minilang & SQL!\nexport_var(\"rust_total_revenue\", total_revenue);\nexport_var(\"rust_total_units\", total_units);\nexport_var(\"rust_avg_unit_price\", (avg_unit_price * 100.0).round() / 100.0);\nexport_var(\"rust_best_region\", best_region.clone());\n\nprintln!(\n    \"Rust processed {} rows (>= ${}): revenue=${:.2}, units={}, avg=${:.2}/unit, top={}\",\n    rows.len(), threshold, total_revenue, total_units, avg_unit_price, best_region\n);",
+      "execution_count": null,
+      "output": null
+    },
+    {
+      "id": "poly-ml-chart",
+      "cell_type": "code",
+      "source": ":> Step 5: Combine SQL rows (`top_sales`) and Rust exports (`rust_*`) in Minilang!\nmarkdown('### Q4 Executive Summary\\n- **Total Revenue:** \\$' + string(rust_total_revenue) + '\\n- **Total Units:** ' + string(rust_total_units) + '\\n- **Avg Price / Unit:** \\$' + string(rust_avg_unit_price) + '\\n- **Top Region:** `' + rust_best_region + '`')\n\nchart({\n    \"type\" is \"bar\",\n    \"title\" is \"Q4 Revenue by Region (Filtered via SQL, Aggregated in Rust)\",\n    \"labels\" is list(top_sales, fun(r) r[\"region\"] + \" (\" + r[\"product\"] + \")\"),\n    \"data\" is list(top_sales, fun(r) r[\"amount\"])\n})",
+      "execution_count": null,
+      "output": null
+    }
+  ]
+}

@@ -21,6 +21,92 @@ async function ensureKernel(sessionId, cwdPath = "", language = "minilang") {
   return status;
 }
 
+// --- Polyglot Kernel & Workspace SQLite Helpers (Feature #4) ---
+let cachedSqliteDbs = [];
+let sqliteDbsLoaded = false;
+
+async function refreshSqliteDbList() {
+  try {
+    const res = await api("/api/sqlite/list");
+    cachedSqliteDbs = Array.isArray(res.databases) ? res.databases : [];
+    sqliteDbsLoaded = true;
+  } catch { /* ignore */ }
+  return cachedSqliteDbs;
+}
+
+function getCellLanguage(tab, cell) {
+  if (!cell || cell.cell_type !== "code") return null;
+  return cell.language || (tab && tab.doc && tab.doc.language) || "minilang";
+}
+
+function getTabKernelsMap(tab) {
+  if (!tab) return {};
+  if (!tab.kernelsByLang) {
+    const primaryLang = (tab.doc && tab.doc.language) || tab.language || "minilang";
+    tab.kernelsByLang = tab.kernelId ? { [primaryLang]: tab.kernelId } : {};
+  }
+  return tab.kernelsByLang;
+}
+
+function getNotebookKernelIds(tab) {
+  const map = getTabKernelsMap(tab);
+  const ids = new Set(Object.values(map).filter(Boolean));
+  if (tab && tab.kernelId) ids.add(tab.kernelId);
+  return Array.from(ids);
+}
+
+async function ensureKernelForLanguage(tab, lang) {
+  const map = getTabKernelsMap(tab);
+  if (map[lang]) return map[lang];
+  const primaryLang = (tab.doc && tab.doc.language) || tab.language || "minilang";
+  if (lang === primaryLang && tab.kernelId) {
+    map[lang] = tab.kernelId;
+    return tab.kernelId;
+  }
+  const dir = tab.path && tab.path.includes("/") ? tab.path.slice(0, tab.path.lastIndexOf("/")) : state.currentDir;
+  const kid = `nb-${uid().slice(0, 8)}-${lang}`;
+  await ensureKernel(kid, dir, lang);
+  map[lang] = kid;
+  return kid;
+}
+
+async function syncVarsToKernel(tab, targetLang, targetKid) {
+  const map = getTabKernelsMap(tab);
+  for (const [lang, kid] of Object.entries(map)) {
+    if (!kid || kid === targetKid || lang === targetLang) continue;
+    try {
+      await api(`/api/kernels/${encodeURIComponent(targetKid)}/sync-vars`, {
+        method: "POST",
+        body: JSON.stringify({ from_kernel_id: kid }),
+      });
+    } catch { /* ignore busy/unavailable sibling */ }
+  }
+}
+
+async function syncVarsFromKernel(tab, sourceLang, sourceKid) {
+  const map = getTabKernelsMap(tab);
+  for (const [lang, kid] of Object.entries(map)) {
+    if (!kid || kid === sourceKid || lang === sourceLang) continue;
+    try {
+      await api(`/api/kernels/${encodeURIComponent(kid)}/sync-vars`, {
+        method: "POST",
+        body: JSON.stringify({ from_kernel_id: sourceKid }),
+      });
+    } catch { /* ignore */ }
+  }
+}
+
+function defaultSqlDbForTab(tab) {
+  if (tab && tab.doc && Array.isArray(tab.doc.cells)) {
+    for (let i = tab.doc.cells.length - 1; i >= 0; i--) {
+      const c = tab.doc.cells[i];
+      if (c.sql_db && c.sql_db.trim()) return c.sql_db.trim();
+    }
+  }
+  if (cachedSqliteDbs.length > 0) return cachedSqliteDbs[0];
+  return ":memory:";
+}
+
 // --- Profiling & Stale Cell Helpers (Feature #9) ---
 function formatDurationMs(ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
@@ -260,6 +346,12 @@ function renderOutputHtml(output, execCount) {
 function renderCells() {
   const tab = activeTab();
   if (!tab || tab.kind !== "notebook") return;
+  const hasSqlCell = tab.doc.cells.some((c) => getCellLanguage(tab, c) === "sql");
+  if (hasSqlCell && !sqliteDbsLoaded) {
+    refreshSqliteDbList().then(() => {
+      if (activeTab()?.id === tab.id) renderCells();
+    });
+  }
   const container = document.getElementById("cells-container");
   container.innerHTML = "";
 
@@ -288,17 +380,28 @@ function buildCellElement(tab, cell) {
   ].filter(Boolean).join(" ");
   el.dataset.cellId = cell.id;
 
+  const nbLang = tab.doc.language || "minilang";
+  const cellLang = getCellLanguage(tab, cell);
+  const isSqlCell = cell.cell_type === "code" && cellLang === "sql";
+
   // Floating toolbar
   const toolbar = document.createElement("div");
   toolbar.className = "cell-toolbar";
+  const langSelectHtml = cell.cell_type === "code" ? `
+    <select class="cell-lang-select" title="Cell execution language">
+      <option value="minilang"${cellLang === "minilang" ? " selected" : ""}>Minilang</option>
+      <option value="rust"${cellLang === "rust" ? " selected" : ""}>Rust</option>
+      <option value="sql"${cellLang === "sql" ? " selected" : ""}>SQL</option>
+    </select>` : "";
   toolbar.innerHTML = `
+    ${langSelectHtml}
     <button class="icon-btn sm ct-agy" title="Ask Google Antigravity (agy) about this cell (Ctrl+K)">
       <span>✦ agy</span>
     </button>
     <button class="icon-btn sm ct-run" title="Run Cell (Shift+Enter)">
       <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
     </button>
-    ${cell.cell_type === "code" && (tab.doc.language || "minilang") === "minilang" ? `
+    ${cell.cell_type === "code" && cellLang === "minilang" ? `
     <button class="icon-btn sm ct-debug" title="Debug Minilang Cell">
       <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="6" width="8" height="14" rx="4"/><path d="M10 6V4a2 2 0 1 1 4 0v2"/><line x1="3" y1="10" x2="8" y2="10"/><line x1="16" y1="10" x2="21" y2="10"/><line x1="3" y1="15" x2="8" y2="15"/><line x1="16" y1="15" x2="21" y2="15"/></svg>
     </button>` : ""}
@@ -318,6 +421,21 @@ function buildCellElement(tab, cell) {
       <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
     </button>
   `;
+  const langSel = toolbar.querySelector(".cell-lang-select");
+  if (langSel) {
+    langSel.onclick = (e) => e.stopPropagation();
+    langSel.onchange = async (e) => {
+      e.stopPropagation();
+      const nextLang = e.target.value;
+      cell.language = nextLang === nbLang ? null : nextLang;
+      if (nextLang === "sql") {
+        if (!sqliteDbsLoaded) await refreshSqliteDbList();
+        if (!cell.sql_db) cell.sql_db = defaultSqlDbForTab(tab);
+      }
+      markDirty(tab);
+      updateSingleCellDom(tab, cell.id);
+    };
+  }
   toolbar.querySelector(".ct-agy").onclick = (e) => {
     e.stopPropagation();
     toggleCellAgy(tab, cell);
@@ -355,8 +473,14 @@ function buildCellElement(tab, cell) {
     const profHtml = durStr
       ? `<span class="cell-profile-badge" title="Execution duration${memStr ? ` · Heap delta ${memStr}` : ""}">${durStr}${memStr ? ` · ${memStr}` : ""}</span>`
       : "";
+    const langTagMap = { minilang: "ML", rust: "RS", sql: "SQL" };
+    const showLangBadge = isSqlCell || (cell.language && cell.language !== nbLang);
+    const langBadgeHtml = showLangBadge
+      ? `<span class="cell-lang-badge lang-${escapeHtml(cellLang)}" title="Cell language: ${escapeHtml(cellLang)}">${langTagMap[cellLang] || escapeHtml(cellLang.toUpperCase())}</span>`
+      : "";
     gutter.innerHTML = `
       <span>${prompt}</span>
+      ${langBadgeHtml}
       <button class="cell-run-mini" title="Run cell (Shift+Enter)">
         <svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
       </button>
@@ -372,10 +496,64 @@ function buildCellElement(tab, cell) {
   row.appendChild(gutter);
 
   if (cell.cell_type === "code") {
+    const col = document.createElement("div");
+    col.className = "cell-editor-col";
+
+    if (isSqlCell) {
+      const sqlBar = document.createElement("div");
+      sqlBar.className = "sql-cell-bar";
+      const curDb = cell.sql_db || "";
+      const dbOptions = [];
+      const seenDb = new Set();
+      for (const dbp of cachedSqliteDbs) {
+        if (!seenDb.has(dbp)) { seenDb.add(dbp); dbOptions.push(dbp); }
+      }
+      if (!seenDb.has(":memory:")) { seenDb.add(":memory:"); dbOptions.push(":memory:"); }
+      if (curDb && !seenDb.has(curDb)) dbOptions.unshift(curDb);
+
+      sqlBar.innerHTML = `
+        <span class="sql-bar-lbl">DB</span>
+        <select class="sql-cell-db-select" title="Pick workspace SQLite database">
+          <option value="">Choose DB...</option>
+          ${dbOptions.map((d) => `<option value="${escapeHtml(d)}"${d === curDb ? " selected" : ""}>${escapeHtml(d)}</option>`).join("")}
+        </select>
+        <input class="sql-cell-db" type="text" value="${escapeHtml(curDb)}" placeholder="data/demo.sqlite or :memory:" title="SQLite database path relative to workspace (or :memory:)" />
+        <span class="sql-bar-lbl">as</span>
+        <input class="sql-cell-var" type="text" value="${escapeHtml(cell.sql_var || "")}" placeholder="var name (optional)" title="Assign query result rows to this variable in Minilang &amp; Rust kernels" />
+        <label class="sql-cell-write" title="Allow INSERT/UPDATE/DELETE/CREATE statements">
+          <input type="checkbox" class="sql-cell-allow-write"${cell.sql_allow_write ? " checked" : ""} />
+          <span>Write</span>
+        </label>
+        <span class="sql-cell-hint" title="Use :var_name in SQL to safely bind Minilang or Rust variables">:var binds vars</span>
+      `;
+      const dbSel = sqlBar.querySelector(".sql-cell-db-select");
+      const dbInp = sqlBar.querySelector(".sql-cell-db");
+      const varInp = sqlBar.querySelector(".sql-cell-var");
+      const wrChk = sqlBar.querySelector(".sql-cell-allow-write");
+      dbSel.onchange = (e) => {
+        if (!e.target.value) return;
+        cell.sql_db = e.target.value;
+        dbInp.value = e.target.value;
+        markDirty(tab);
+      };
+      dbInp.oninput = (e) => {
+        cell.sql_db = e.target.value;
+        markDirty(tab);
+      };
+      varInp.oninput = (e) => {
+        cell.sql_var = e.target.value.trim();
+        markDirty(tab);
+      };
+      wrChk.onchange = (e) => {
+        cell.sql_allow_write = !!e.target.checked;
+        markDirty(tab);
+      };
+      col.appendChild(sqlBar);
+    }
+
     const wrap = document.createElement("div");
     wrap.className = "cell-editor-wrap";
 
-    const cellLang = tab.doc.language || "minilang";
     const pre = document.createElement("pre");
     pre.className = "code-highlight";
     pre.setAttribute("aria-hidden", "true");
@@ -387,12 +565,14 @@ function buildCellElement(tab, cell) {
     ta.autocomplete = "off";
     ta.autocapitalize = "off";
     ta.value = cell.source;
-    ta.placeholder = `Enter ${langInfo(cellLang).name} code... (Shift+Enter to run)`;
+    ta.placeholder = isSqlCell
+      ? "SELECT * FROM ... WHERE x >= :threshold; (Shift+Enter to run)"
+      : `Enter ${langInfo(cellLang).name} code... (Shift+Enter to run)`;
 
     ta.addEventListener("focus", () => selectCell(cell.id, false));
     ta.addEventListener("input", () => {
       cell.source = ta.value;
-      pre.innerHTML = highlightCode(ta.value, tab.doc.language || "minilang");
+      pre.innerHTML = highlightCode(ta.value, getCellLanguage(tab, cell));
       markDirty(tab);
       updateCellStaleDom(tab, cell);
       hideAutocomplete();
@@ -401,7 +581,8 @@ function buildCellElement(tab, cell) {
 
     wrap.appendChild(pre);
     wrap.appendChild(ta);
-    row.appendChild(wrap);
+    col.appendChild(wrap);
+    row.appendChild(col);
   } else {
     // Markdown cell
     if (cell._editingMd) {
@@ -545,9 +726,13 @@ function focusNextCell(tab, cellId) {
   }
 }
 
-function insertCellAfter(afterId, cellType = "code") {
+async function insertCellAfter(afterId, cellType = "code", cellLanguage = null) {
   const tab = activeTab();
   if (!tab || tab.kind !== "notebook") return;
+  if (cellLanguage === "sql" && !sqliteDbsLoaded) {
+    await refreshSqliteDbList();
+  }
+  const nbLang = tab.doc.language || "minilang";
   const newCell = {
     id: uid(),
     cell_type: cellType,
@@ -556,6 +741,13 @@ function insertCellAfter(afterId, cellType = "code") {
     output: null,
     _editingMd: cellType === "markdown",
   };
+  if (cellType === "code" && cellLanguage && cellLanguage !== nbLang) {
+    newCell.language = cellLanguage;
+  }
+  if (cellType === "code" && cellLanguage === "sql") {
+    newCell.sql_db = defaultSqlDbForTab(tab);
+    newCell.sql_var = "";
+  }
   const idx = afterId ? tab.doc.cells.findIndex((c) => c.id === afterId) : tab.doc.cells.length - 1;
   tab.doc.cells.splice(idx + 1, 0, newCell);
   tab.activeCellId = newCell.id;
@@ -662,11 +854,13 @@ async function handleCodeKeydown(e, tab, cell, ta, pre) {
     const pos = ta.selectionStart;
     const before = ta.value.slice(0, pos);
     const match = /([A-Za-z_][A-Za-z0-9_]*)$/.exec(before);
-    if (match && tab.kernelId) {
+    const cellLang = getCellLanguage(tab, cell);
+    const targetKid = cellLang !== "sql" ? (getTabKernelsMap(tab)[cellLang] || (cellLang === (tab.doc.language || "minilang") ? tab.kernelId : null)) : null;
+    if (match && targetKid) {
       const prefix = match[1];
       const startPos = pos - prefix.length;
       try {
-        const data = await api(`/api/kernels/${encodeURIComponent(tab.kernelId)}/complete`, {
+        const data = await api(`/api/kernels/${encodeURIComponent(targetKid)}/complete`, {
           method: "POST",
           body: JSON.stringify({ prefix }),
         });
@@ -684,7 +878,7 @@ async function handleCodeKeydown(e, tab, cell, ta, pre) {
     ta.value = ta.value.slice(0, pos) + "    " + ta.value.slice(end);
     ta.selectionStart = ta.selectionEnd = pos + 4;
     cell.source = ta.value;
-    pre.innerHTML = highlightCode(ta.value, tab.doc.language || "minilang");
+    pre.innerHTML = highlightCode(ta.value, cellLang);
     markDirty(tab);
     return;
   }
@@ -710,7 +904,7 @@ function insertCompletionText(ta, pre, tab, cell, startPos, endPos, text) {
   const nextPos = startPos + text.length;
   ta.selectionStart = ta.selectionEnd = nextPos;
   cell.source = ta.value;
-  pre.innerHTML = highlightCode(ta.value, tab.doc.language || "minilang");
+  pre.innerHTML = highlightCode(ta.value, getCellLanguage(tab, cell));
   markDirty(tab);
 }
 
@@ -768,7 +962,76 @@ function hideAutocomplete() {
   document.getElementById("autocomplete-popup").classList.add("hidden");
 }
 
-// --- Execution & Kernel Controls (SSE Live Streaming) ---
+// --- Execution & Kernel Controls (SSE Live Streaming + Polyglot SQL/Rust/Minilang) ---
+async function runSqlCell(tab, cell, advance = false) {
+  const dbPath = (cell.sql_db || "").trim();
+  if (!dbPath) {
+    toast("Select or enter a SQLite database path for this SQL cell", "error");
+    return;
+  }
+  cell._running = true;
+  cell.output = {
+    stdout: "",
+    displays: [],
+    results: [],
+    error: null,
+    _streamStatus: `Querying ${dbPath}...`,
+  };
+  updateSingleCellDom(tab, cell.id);
+  setKernelIndicator("busy", "Running SQL...");
+
+  try {
+    const activeKids = getNotebookKernelIds(tab);
+    const resp = await api("/api/notebook/sql", {
+      method: "POST",
+      body: JSON.stringify({
+        db: dbPath,
+        sql: cell.source,
+        limit: 1000,
+        allow_write: !!cell.sql_allow_write,
+        assign_var: (cell.sql_var || "").trim() || null,
+        from_kernel_ids: activeKids,
+        target_kernel_ids: activeKids,
+      }),
+    });
+    cell._running = false;
+    tab._sqlExecSeq = (tab._sqlExecSeq || 0) + 1;
+    cell.execution_count = tab._sqlExecSeq;
+    cell._lastRunSource = cell.source;
+    tab._runSeqCounter = (tab._runSeqCounter || 0) + 1;
+    cell._runSeq = tab._runSeqCounter;
+    cell.output = {
+      stdout: resp.stdout || "",
+      displays: resp.displays || [],
+      results: resp.results || [],
+      error: resp.error || null,
+      duration_ms: resp.duration_ms,
+    };
+    markDirty(tab);
+    updateSingleCellDom(tab, cell.id);
+    refreshStaleBadges(tab);
+    if (advance) focusNextCell(tab, cell.id);
+    const lname = langInfo(tab.doc.language || "minilang").name;
+    setKernelIndicator("idle", lname);
+    if (state.varsOpen) refreshVariables();
+    if (resp.assigned_var && !resp.error) {
+      toast(`Assigned ${resp.row_count} SQL row${resp.row_count === 1 ? "" : "s"} to '${resp.assigned_var}'`, "success");
+    }
+  } catch (e) {
+    cell._running = false;
+    cell.output = {
+      stdout: "",
+      displays: [],
+      results: [],
+      error: { error_type: "SqlError", message: e.message, traceback: "" },
+    };
+    updateSingleCellDom(tab, cell.id);
+    const lname = langInfo(tab.doc.language || "minilang").name;
+    setKernelIndicator("idle", lname);
+    toast(e.message, "error");
+  }
+}
+
 async function runCell(cellId, advance = false) {
   const tab = activeTab();
   if (!tab || tab.kind !== "notebook") return;
@@ -787,16 +1050,21 @@ async function runCell(cellId, advance = false) {
     return;
   }
 
+  const cellLang = getCellLanguage(tab, cell);
+  if (cellLang === "sql") {
+    return runSqlCell(tab, cell, advance);
+  }
+
   cell._running = true;
   cell.output = {
     stdout: "",
     displays: [],
     results: [],
     error: null,
-    _streamStatus: "Running...",
+    _streamStatus: `Running ${langInfo(cellLang).name}...`,
   };
   updateSingleCellDom(tab, cell.id);
-  setKernelIndicator("busy", "Running...");
+  setKernelIndicator("busy", `Running ${langInfo(cellLang).name}...`);
 
   const updateLiveProgress = (prog) => {
     const id = prog.id || "default";
@@ -821,10 +1089,14 @@ async function runCell(cellId, advance = false) {
   };
 
   try {
-    const res = await authFetch(`/api/kernels/${encodeURIComponent(tab.kernelId)}/execute-stream`, {
+    const targetKid = await ensureKernelForLanguage(tab, cellLang);
+    // Sync shared variables from sibling language kernels before executing this cell
+    await syncVarsToKernel(tab, cellLang, targetKid);
+
+    const res = await authFetch(`/api/kernels/${encodeURIComponent(targetKid)}/execute-stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: cell.source }),
+      body: JSON.stringify({ code: cell.source, language: cellLang }),
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
@@ -923,6 +1195,10 @@ async function runCell(cellId, advance = false) {
     markDirty(tab);
     updateSingleCellDom(tab, cell.id);
     refreshStaleBadges(tab);
+    if (cellLang === "rust" && (!cell.output || !cell.output.error)) {
+      const rustKid = getTabKernelsMap(tab).rust;
+      if (rustKid) await syncVarsFromKernel(tab, "rust", rustKid);
+    }
     if (advance) focusNextCell(tab, cell.id);
     const lname = langInfo(tab.doc.language || "minilang").name;
     setKernelIndicator("idle", lname);
@@ -988,13 +1264,20 @@ function buildCleanNotebookDoc(tab) {
     version: tab.doc.version || 1,
     language: tab.doc.language || "minilang",
     title: tab.title,
-    cells: tab.doc.cells.map((c) => ({
-      id: c.id,
-      cell_type: c.cell_type,
-      source: c.source,
-      execution_count: c.execution_count ?? null,
-      output: c.output ?? null,
-    })),
+    cells: tab.doc.cells.map((c) => {
+      const out = {
+        id: c.id,
+        cell_type: c.cell_type,
+        source: c.source,
+        execution_count: c.execution_count ?? null,
+        output: c.output ?? null,
+      };
+      if (c.language) out.language = c.language;
+      if (c.sql_db) out.sql_db = c.sql_db;
+      if (c.sql_var) out.sql_var = c.sql_var;
+      if (c.sql_allow_write) out.sql_allow_write = true;
+      return out;
+    }),
   };
 }
 
@@ -1184,9 +1467,12 @@ async function restartKernel() {
   if (!tab || !tab.kernelId) return;
   try {
     setKernelIndicator("busy", "Restarting...");
-    await api(`/api/kernels/${encodeURIComponent(tab.kernelId)}/restart`, { method: "POST" });
-    setKernelIndicator("idle", "Minilang 2.17");
-    toast("Kernel restarted (fresh REPL state)", "success");
+    const kids = getNotebookKernelIds(tab);
+    for (const kid of kids) {
+      await api(`/api/kernels/${encodeURIComponent(kid)}/restart`, { method: "POST" });
+    }
+    setKernelIndicator("idle", langInfo(tab.doc?.language || "minilang").name);
+    toast(kids.length > 1 ? `Restarted ${kids.length} notebook kernels` : "Kernel restarted (fresh REPL state)", "success");
     if (state.varsOpen) refreshVariables();
     refreshKernelList();
   } catch (e) {
@@ -1243,7 +1529,7 @@ async function refreshKernelList() {
   } catch { /* ignore */ }
 }
 
-// --- Variable Inspector ---
+// --- Variable Inspector (Polyglot: merges variables across all active kernels in notebook) ---
 async function refreshVariables() {
   const tab = activeTab();
   const content = document.getElementById("vars-content");
@@ -1252,15 +1538,28 @@ async function refreshVariables() {
     return;
   }
   try {
-    const data = await api(`/api/kernels/${encodeURIComponent(tab.kernelId)}/inspect`);
-    if (!data.variables || data.variables.length === 0) {
-      content.innerHTML = `<div class="vars-empty">No user variables defined yet.<br/>Try <code>var x := 42</code> or <code>fun sq(n) n * n</code><br/><br/><span style="opacity:0.7">${data.globals_count || 0} built-in globals available</span></div>`;
+    const kmap = getTabKernelsMap(tab);
+    const entries = Object.entries(kmap).filter(([, kid]) => !!kid);
+    const multiKernel = entries.length > 1;
+    const allVars = [];
+    let totalGlobals = 0;
+    for (const [lang, kid] of entries) {
+      try {
+        const data = await api(`/api/kernels/${encodeURIComponent(kid)}/inspect`);
+        totalGlobals += data.globals_count || 0;
+        for (const v of (data.variables || [])) {
+          allVars.push({ ...v, _lang: lang });
+        }
+      } catch { /* ignore busy sibling */ }
+    }
+    if (!allVars.length) {
+      content.innerHTML = `<div class="vars-empty">No user variables defined yet.<br/>Try <code>var x := 42</code>, a SQL cell with <code>as: rows</code>, or Rust <code>export_var(...)</code>.<br/><br/><span style="opacity:0.7">${totalGlobals} built-in globals available</span></div>`;
       return;
     }
-    content.innerHTML = data.variables.map((v) => `
+    content.innerHTML = allVars.map((v) => `
       <div class="var-card" data-name="${escapeHtml(v.name)}" title="${escapeHtml(v.preview)}">
         <div class="var-card-top">
-          <span class="var-name">${escapeHtml(v.name)}</span>
+          <span class="var-name">${escapeHtml(v.name)}${multiKernel ? ` <span class="var-lang-tag lang-${escapeHtml(v._lang)}">${escapeHtml(v._lang)}</span>` : ""}</span>
           <span class="type-badge">${escapeHtml(v.type_name)}</span>
         </div>
         <div class="var-preview">${escapeHtml(v.preview)}</div>
@@ -1308,7 +1607,12 @@ export function initNotebook() {
     const tab = activeTab();
     insertCellAfter(tab && tab.activeCellId, "markdown");
   };
+  document.getElementById("tb-add-sql")?.addEventListener("click", () => {
+    const tab = activeTab();
+    insertCellAfter(tab && tab.activeCellId, "code", "sql");
+  });
   document.getElementById("footer-add-code").onclick = () => insertCellAfter(null, "code");
+  document.getElementById("footer-add-sql")?.addEventListener("click", () => insertCellAfter(null, "code", "sql"));
   document.getElementById("footer-add-md").onclick = () => insertCellAfter(null, "markdown");
   document.getElementById("tb-run").onclick = () => {
     const tab = activeTab();
@@ -1336,13 +1640,20 @@ export function initNotebook() {
     if (!tab || tab.kind !== "notebook" || !cpSelectedRecord || !cpSelectedRecord.doc) return;
     // Save safety snapshot before restoring
     await createNotebookCheckpoint(tab, "Before restore", true);
-    const restoredCells = (cpSelectedRecord.doc.cells || []).map((c) => ({
-      id: c.id || uid(),
-      cell_type: c.cell_type || "code",
-      source: c.source || "",
-      execution_count: c.execution_count ?? null,
-      output: c.output ?? null,
-    }));
+    const restoredCells = (cpSelectedRecord.doc.cells || []).map((c) => {
+      const cell = {
+        id: c.id || uid(),
+        cell_type: c.cell_type || "code",
+        source: c.source || "",
+        execution_count: c.execution_count ?? null,
+        output: c.output ?? null,
+      };
+      if (c.language) cell.language = c.language;
+      if (c.sql_db) cell.sql_db = c.sql_db;
+      if (c.sql_var) cell.sql_var = c.sql_var;
+      if (c.sql_allow_write) cell.sql_allow_write = true;
+      return cell;
+    });
     tab.doc.cells = restoredCells.length
       ? restoredCells
       : [{ id: uid(), cell_type: "code", source: "", execution_count: null, output: null }];
@@ -1380,6 +1691,7 @@ export function initNotebook() {
     try {
       setKernelIndicator("busy", `Switching to ${langInfo(nextLang).name}...`);
       await ensureKernel(tab.kernelId, dir, nextLang);
+      tab.kernelsByLang = { [nextLang]: tab.kernelId };
       renderActiveWorkspace();
       updateKernelPill();
       if (state.varsOpen) refreshVariables();

@@ -480,7 +480,13 @@ function openFileContextMenu(x, y, entry, rowEl = null) {
       items.push({
         label: "Launch UI",
         icon: CTX_ICONS.ui,
-        action: () => window.open(`/ui/${encodeURI(entry.path)}`, "_blank", "noopener"),
+        action: () => {
+          if (window.__MLNB_WASM_DEMO__ && window.MlnbDemo) {
+            window.MlnbDemo.openStandaloneUiWindow(entry.path);
+          } else {
+            window.open(`/ui/${encodeURI(entry.path)}`, "_blank", "noopener");
+          }
+        },
       });
       items.push({
         label: "Deploy UI App...",

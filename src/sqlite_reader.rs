@@ -18,6 +18,7 @@ const SQLITE_NULL: c_int = 5;
 
 const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
 const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
+const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
 const SQLITE_OPEN_URI: c_int = 0x0000_0040;
 
 type FnOpenV2 = unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
@@ -36,6 +37,12 @@ type FnColumnDouble = unsafe extern "C" fn(*mut c_void, c_int) -> f64;
 type FnColumnText = unsafe extern "C" fn(*mut c_void, c_int) -> *const u8;
 type FnColumnBlob = unsafe extern "C" fn(*mut c_void, c_int) -> *const u8;
 type FnColumnBytes = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type FnBindParamCount = unsafe extern "C" fn(*mut c_void) -> c_int;
+type FnBindParamName = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char;
+type FnBindNull = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type FnBindInt64 = unsafe extern "C" fn(*mut c_void, c_int, i64) -> c_int;
+type FnBindDouble = unsafe extern "C" fn(*mut c_void, c_int, f64) -> c_int;
+type FnBindText = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int, isize) -> c_int;
 
 struct SqliteApi {
     open_v2: FnOpenV2,
@@ -54,6 +61,12 @@ struct SqliteApi {
     column_text: FnColumnText,
     column_blob: FnColumnBlob,
     column_bytes: FnColumnBytes,
+    bind_parameter_count: FnBindParamCount,
+    bind_parameter_name: FnBindParamName,
+    bind_null: FnBindNull,
+    bind_int64: FnBindInt64,
+    bind_double: FnBindDouble,
+    bind_text: FnBindText,
 }
 
 unsafe impl Send for SqliteApi {}
@@ -111,6 +124,12 @@ fn api() -> Result<&'static SqliteApi, String> {
                 column_text: sym!("sqlite3_column_text", FnColumnText),
                 column_blob: sym!("sqlite3_column_blob", FnColumnBlob),
                 column_bytes: sym!("sqlite3_column_bytes", FnColumnBytes),
+                bind_parameter_count: sym!("sqlite3_bind_parameter_count", FnBindParamCount),
+                bind_parameter_name: sym!("sqlite3_bind_parameter_name", FnBindParamName),
+                bind_null: sym!("sqlite3_bind_null", FnBindNull),
+                bind_int64: sym!("sqlite3_bind_int64", FnBindInt64),
+                bind_double: sym!("sqlite3_bind_double", FnBindDouble),
+                bind_text: sym!("sqlite3_bind_text", FnBindText),
             })
         })
         .as_ref()
@@ -181,7 +200,7 @@ impl DbGuard {
         let flags = if read_only {
             SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
         } else {
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_URI
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI
         };
         let rc = unsafe { (a.open_v2)(c_path.as_ptr(), &mut db, flags, std::ptr::null()) };
         if rc != SQLITE_OK || db.is_null() {
@@ -209,82 +228,171 @@ impl DbGuard {
     }
 
     fn query_raw(&self, sql: &str, limit: usize) -> Result<(Vec<String>, Vec<Vec<Value>>, bool), String> {
+        self.query_raw_params(sql, limit, None)
+    }
+
+    fn query_raw_params(
+        &self,
+        sql: &str,
+        limit: usize,
+        params: Option<&std::collections::BTreeMap<String, Value>>,
+    ) -> Result<(Vec<String>, Vec<Vec<Value>>, bool), String> {
         let c_sql = CString::new(sql.replace('\0', "")).map_err(|_| "Invalid SQL".to_string())?;
-        let mut stmt: *mut c_void = std::ptr::null_mut();
-        let rc = unsafe {
-            (self.api.prepare_v2)(self.db, c_sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut())
-        };
-        if rc != SQLITE_OK || stmt.is_null() {
-            return Err(self.errmsg());
-        }
+        let mut cursor = c_sql.as_ptr();
+        let mut last_columns: Vec<String> = Vec::new();
+        let mut last_rows: Vec<Vec<Value>> = Vec::new();
+        let mut last_truncated = false;
 
-        let col_count = unsafe { (self.api.column_count)(stmt) };
-        let mut columns = Vec::with_capacity(col_count.max(0) as usize);
-        for i in 0..col_count {
-            let name = unsafe {
-                let p = (self.api.column_name)(stmt, i);
-                if p.is_null() {
-                    format!("col_{}", i + 1)
-                } else {
-                    CStr::from_ptr(p).to_string_lossy().into_owned()
-                }
-            };
-            columns.push(name);
-        }
-
-        let mut rows = Vec::new();
-        let mut truncated = false;
         loop {
-            let step_rc = unsafe { (self.api.step)(stmt) };
-            if step_rc == SQLITE_ROW {
-                if rows.len() >= limit {
-                    truncated = true;
-                    break;
-                }
-                let mut row = Vec::with_capacity(columns.len());
-                for i in 0..col_count {
-                    let ty = unsafe { (self.api.column_type)(stmt, i) };
-                    let val = match ty {
-                        SQLITE_NULL => Value::Null,
-                        SQLITE_INTEGER => json!(unsafe { (self.api.column_int64)(stmt, i) }),
-                        SQLITE_FLOAT => json!(unsafe { (self.api.column_double)(stmt, i) }),
-                        SQLITE_TEXT => unsafe {
-                            let ptr = (self.api.column_text)(stmt, i);
-                            let len = (self.api.column_bytes)(stmt, i).max(0) as usize;
-                            if ptr.is_null() || len == 0 {
-                                json!("")
-                            } else {
-                                let slice = std::slice::from_raw_parts(ptr, len);
-                                json!(String::from_utf8_lossy(slice))
-                            }
-                        },
-                        SQLITE_BLOB => unsafe {
-                            let len = (self.api.column_bytes)(stmt, i).max(0) as usize;
-                            let ptr = (self.api.column_blob)(stmt, i);
-                            if ptr.is_null() || len == 0 {
-                                json!("<blob 0 B>")
-                            } else {
-                                let preview_len = len.min(16);
-                                let slice = std::slice::from_raw_parts(ptr, preview_len);
-                                let hex: String = slice.iter().map(|b| format!("{:02x}", b)).collect();
-                                json!(format!("<blob {} B: {}{}>", len, hex, if len > 16 { "..." } else { "" }))
-                            }
-                        },
-                        _ => Value::Null,
-                    };
-                    row.push(val);
-                }
-                rows.push(row);
-            } else if step_rc == SQLITE_DONE {
-                break;
-            } else {
-                let err = self.errmsg();
-                unsafe { (self.api.finalize)(stmt) };
-                return Err(err);
+            let mut stmt: *mut c_void = std::ptr::null_mut();
+            let mut tail: *const c_char = std::ptr::null();
+            let rc = unsafe {
+                (self.api.prepare_v2)(self.db, cursor, -1, &mut stmt, &mut tail)
+            };
+            if rc != SQLITE_OK {
+                return Err(self.errmsg());
             }
+            if stmt.is_null() {
+                break;
+            }
+
+            // Bind any named parameters (`:name`, `$name`, `@name`) from shared notebook variables
+            let param_count = unsafe { (self.api.bind_parameter_count)(stmt) };
+            if param_count > 0 {
+                for idx in 1..=param_count {
+                    let raw_name = unsafe { (self.api.bind_parameter_name)(stmt, idx) };
+                    if raw_name.is_null() {
+                        continue;
+                    }
+                    let name_str = unsafe { CStr::from_ptr(raw_name).to_string_lossy() };
+                    let key = name_str.trim_start_matches(|c| c == ':' || c == '$' || c == '@');
+                    let val_opt = params.and_then(|m| m.get(key));
+                    match val_opt {
+                        None | Some(Value::Null) => {
+                            unsafe { (self.api.bind_null)(stmt, idx) };
+                        }
+                        Some(Value::Bool(b)) => {
+                            unsafe { (self.api.bind_int64)(stmt, idx, if *b { 1 } else { 0 }) };
+                        }
+                        Some(Value::Number(n)) => {
+                            if let Some(i) = n.as_i64() {
+                                unsafe { (self.api.bind_int64)(stmt, idx, i) };
+                            } else if let Some(f) = n.as_f64() {
+                                unsafe { (self.api.bind_double)(stmt, idx, f) };
+                            } else {
+                                unsafe { (self.api.bind_null)(stmt, idx) };
+                            }
+                        }
+                        Some(Value::String(s)) => {
+                            let bytes = s.as_bytes();
+                            unsafe {
+                                (self.api.bind_text)(
+                                    stmt,
+                                    idx,
+                                    bytes.as_ptr() as *const c_char,
+                                    bytes.len() as c_int,
+                                    -1,
+                                );
+                            }
+                        }
+                        Some(other) => {
+                            let encoded = other.to_string();
+                            let bytes = encoded.as_bytes();
+                            unsafe {
+                                (self.api.bind_text)(
+                                    stmt,
+                                    idx,
+                                    bytes.as_ptr() as *const c_char,
+                                    bytes.len() as c_int,
+                                    -1,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            let col_count = unsafe { (self.api.column_count)(stmt) };
+            let mut columns = Vec::with_capacity(col_count.max(0) as usize);
+            for i in 0..col_count {
+                let name = unsafe {
+                    let p = (self.api.column_name)(stmt, i);
+                    if p.is_null() {
+                        format!("col_{}", i + 1)
+                    } else {
+                        CStr::from_ptr(p).to_string_lossy().into_owned()
+                    }
+                };
+                columns.push(name);
+            }
+
+            let mut rows = Vec::new();
+            let mut truncated = false;
+            loop {
+                let step_rc = unsafe { (self.api.step)(stmt) };
+                if step_rc == SQLITE_ROW {
+                    if rows.len() >= limit {
+                        truncated = true;
+                        break;
+                    }
+                    let mut row = Vec::with_capacity(columns.len());
+                    for i in 0..col_count {
+                        let ty = unsafe { (self.api.column_type)(stmt, i) };
+                        let val = match ty {
+                            SQLITE_NULL => Value::Null,
+                            SQLITE_INTEGER => json!(unsafe { (self.api.column_int64)(stmt, i) }),
+                            SQLITE_FLOAT => json!(unsafe { (self.api.column_double)(stmt, i) }),
+                            SQLITE_TEXT => unsafe {
+                                let ptr = (self.api.column_text)(stmt, i);
+                                let len = (self.api.column_bytes)(stmt, i).max(0) as usize;
+                                if ptr.is_null() || len == 0 {
+                                    json!("")
+                                } else {
+                                    let slice = std::slice::from_raw_parts(ptr, len);
+                                    json!(String::from_utf8_lossy(slice))
+                                }
+                            },
+                            SQLITE_BLOB => unsafe {
+                                let len = (self.api.column_bytes)(stmt, i).max(0) as usize;
+                                let ptr = (self.api.column_blob)(stmt, i);
+                                if ptr.is_null() || len == 0 {
+                                    json!("<blob 0 B>")
+                                } else {
+                                    let preview_len = len.min(16);
+                                    let slice = std::slice::from_raw_parts(ptr, preview_len);
+                                    let hex: String = slice.iter().map(|b| format!("{:02x}", b)).collect();
+                                    json!(format!("<blob {} B: {}{}>", len, hex, if len > 16 { "..." } else { "" }))
+                                }
+                            },
+                            _ => Value::Null,
+                        };
+                        row.push(val);
+                    }
+                    rows.push(row);
+                } else if step_rc == SQLITE_DONE {
+                    break;
+                } else {
+                    let err = self.errmsg();
+                    unsafe { (self.api.finalize)(stmt) };
+                    return Err(err);
+                }
+            }
+            unsafe { (self.api.finalize)(stmt) };
+            if !columns.is_empty() {
+                last_columns = columns;
+                last_rows = rows;
+                last_truncated = truncated;
+            }
+            if tail.is_null() {
+                break;
+            }
+            let rem = unsafe { CStr::from_ptr(tail).to_string_lossy() };
+            if rem.trim().is_empty() {
+                break;
+            }
+            cursor = tail;
         }
-        unsafe { (self.api.finalize)(stmt) };
-        Ok((columns, rows, truncated))
+        Ok((last_columns, last_rows, last_truncated))
     }
 
     fn query_raw_cells(
@@ -448,6 +556,17 @@ pub fn run_query(
     limit: usize,
     read_only: bool,
 ) -> Result<SqliteQueryResponse, String> {
+    run_query_with_params(abs, rel_path, sql, limit, read_only, None)
+}
+
+pub fn run_query_with_params(
+    abs: &Path,
+    rel_path: &str,
+    sql: &str,
+    limit: usize,
+    read_only: bool,
+    params: Option<&std::collections::BTreeMap<String, Value>>,
+) -> Result<SqliteQueryResponse, String> {
     let start = Instant::now();
     let trimmed = sql.trim();
     if trimmed.is_empty() {
@@ -455,7 +574,7 @@ pub fn run_query(
     }
     let guard = DbGuard::open(abs, read_only)?;
     let clamped = limit.clamp(1, 5000);
-    let (columns, rows, truncated) = guard.query_raw(trimmed, clamped)?;
+    let (columns, rows, truncated) = guard.query_raw_params(trimmed, clamped, params)?;
     let changes = if let Some(ch_fn) = guard.api.changes {
         unsafe { ch_fn(guard.db) }
     } else {

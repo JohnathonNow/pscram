@@ -389,9 +389,148 @@ function highlightRust(code) {
   return out;
 }
 
+const SQL_KEYWORDS = new Set([
+  "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
+  "DELETE", "CREATE", "TABLE", "VIEW", "INDEX", "DROP", "ALTER", "ADD",
+  "JOIN", "INNER", "LEFT", "RIGHT", "OUTER", "CROSS", "ON", "USING",
+  "GROUP", "BY", "HAVING", "ORDER", "ASC", "DESC", "LIMIT", "OFFSET",
+  "DISTINCT", "AS", "AND", "OR", "NOT", "IN", "IS", "NULL", "BETWEEN",
+  "LIKE", "GLOB", "CASE", "WHEN", "THEN", "ELSE", "END", "UNION", "ALL",
+  "EXCEPT", "INTERSECT", "WITH", "RECURSIVE", "EXISTS", "PRIMARY", "KEY",
+  "FOREIGN", "REFERENCES", "UNIQUE", "DEFAULT", "CHECK", "CONSTRAINT",
+  "IF", "TEMP", "TEMPORARY", "PRAGMA", "EXPLAIN", "QUERY", "PLAN",
+  "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION", "CAST", "COLLATE",
+  "OVER", "PARTITION", "ROWS", "RANGE", "UNBOUNDED", "PRECEDING",
+  "FOLLOWING", "CURRENT", "ROW", "TRUE", "FALSE", "RETURNING", "CONFLICT",
+  "DO", "NOTHING", "REPLACE"
+]);
+
+const SQL_FUNCS = new Set([
+  "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "IFNULL", "NULLIF",
+  "ABS", "ROUND", "LENGTH", "LOWER", "UPPER", "SUBSTR", "SUBSTRING",
+  "TRIM", "LTRIM", "RTRIM", "REPLACE", "INSTR", "GROUP_CONCAT", "TOTAL",
+  "TYPEOF", "PRINTF", "FORMAT", "DATE", "TIME", "DATETIME", "STRFTIME",
+  "JULIANDAY", "UNIXEPOCH", "JSON", "JSON_EXTRACT", "JSON_ARRAY",
+  "JSON_OBJECT", "JSON_TYPE", "ROW_NUMBER", "RANK", "DENSE_RANK", "LAG",
+  "LEAD", "FIRST_VALUE", "LAST_VALUE"
+]);
+
+const SQL_TYPES = new Set([
+  "INTEGER", "INT", "BIGINT", "SMALLINT", "TINYINT", "REAL", "FLOAT",
+  "DOUBLE", "NUMERIC", "DECIMAL", "TEXT", "VARCHAR", "CHAR", "CLOB",
+  "BLOB", "BOOLEAN", "BOOL", "DATE", "DATETIME", "TIMESTAMP", "ANY"
+]);
+
+function highlightSql(code) {
+  let out = "";
+  let i = 0;
+  const n = code.length;
+
+  while (i < n) {
+    const ch = code[i];
+    const next = i + 1 < n ? code[i + 1] : "";
+
+    // Line comment -- ...
+    if (ch === "-" && next === "-") {
+      let j = i + 2;
+      while (j < n && code[j] !== "\n") j++;
+      out += `<span class="tok-comment">${escapeHtml(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    // Block comment /* ... */
+    if (ch === "/" && next === "*") {
+      let j = i + 2;
+      while (j + 1 < n && !(code[j] === "*" && code[j + 1] === "/")) j++;
+      j = Math.min(n, j + 2);
+      out += `<span class="tok-comment">${escapeHtml(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    // Single-quoted string '...' ('' escapes)
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < n) {
+        if (code[j] === "'" && code[j + 1] === "'") j += 2;
+        else if (code[j] === "'") { j++; break; }
+        else j++;
+      }
+      out += `<span class="tok-string">${escapeHtml(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    // Double-quoted identifier "..."
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < n && code[j] !== '"') j++;
+      if (j < n && code[j] === '"') j++;
+      out += `<span class="tok-type">${escapeHtml(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    // Named SQL bind parameter :var / $var / @var
+    if ((ch === ":" || ch === "$" || ch === "@") && /[A-Za-z_]/.test(next)) {
+      let j = i + 2;
+      while (j < n && /[A-Za-z0-9_]/.test(code[j])) j++;
+      out += `<span class="tok-symbol">${escapeHtml(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    // Numbers
+    if (/[0-9]/.test(ch)) {
+      let j = i;
+      while (j < n && /[0-9]/.test(code[j])) j++;
+      if (j < n && code[j] === "." && j + 1 < n && /[0-9]/.test(code[j + 1])) {
+        j++;
+        while (j < n && /[0-9]/.test(code[j])) j++;
+      }
+      out += `<span class="tok-number">${escapeHtml(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    // Identifiers, keywords, functions, types
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(code[j])) j++;
+      const word = code.slice(i, j);
+      const upper = word.toUpperCase();
+      if (SQL_KEYWORDS.has(upper)) {
+        out += `<span class="tok-keyword">${escapeHtml(word)}</span>`;
+      } else if (SQL_FUNCS.has(upper)) {
+        out += `<span class="tok-func">${escapeHtml(word)}</span>`;
+      } else if (SQL_TYPES.has(upper)) {
+        out += `<span class="tok-type">${escapeHtml(word)}</span>`;
+      } else {
+        out += escapeHtml(word);
+      }
+      i = j;
+      continue;
+    }
+
+    if (/[+\-*/%=!<>|&~.?()[\]{};,]/.test(ch)) {
+      out += `<span class="tok-op">${escapeHtml(ch)}</span>`;
+      i++;
+      continue;
+    }
+
+    out += escapeHtml(ch);
+    i++;
+  }
+
+  if (code.endsWith("\n") || code.length === 0) out += "\n";
+  return out;
+}
+
 function highlightCode(code, language = "minilang") {
   if (language === "rust") return highlightRust(code);
+  if (language === "sql") return highlightSql(code);
   return highlightMinilang(code);
 }
 
-export { escapeHtml, highlightMinilang, highlightRust, highlightCode };
+export { escapeHtml, highlightMinilang, highlightRust, highlightSql, highlightCode };

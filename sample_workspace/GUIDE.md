@@ -84,7 +84,7 @@ Minilang Notebook unifies polyglot notebooks, invocable backend scripts, browser
 
 | File Type | Extension(s) | Where It Runs | How It Is Used |
 |---|---|---|---|
-| **Polyglot Notebook** | `.mnb` | Isolated persistent kernel per open tab (**Minilang** or **Rust**) | Interactive REPL cells, Markdown notes, Variable Inspector, rich HTML/SVG/UI/image/PDF outputs |
+| **Polyglot Notebook** | `.mnb` | Per-cell **Minilang**, **Rust**, and **SQL** execution with shared variable passing | Interactive REPL cells, built-in SQLite query cells (`:param` binding + `as: var`), Markdown notes, Variable Inspector, Checkpoints & Profiling, rich outputs |
 | **User Script** | `.mini`, `.rs` | Isolated server-side execution per request (Minilang worker or cached compiled Rust binary) | Backend logic callable via `POST /invoke/{path}` with tagged JSON parameters |
 | **User Interface** | `.ui` | Compiled on the server via `minijs`, executed live in the browser | Custom interactive web apps served at `GET /ui/{path}`, calling `.mini` or `.rs` endpoints via `exec()` |
 | **Structured / Text Logs** | `.log`, `.mlog` (or any `MLOG` binary file) | Parsed on the server via `GET /api/log` | Interactive Log Viewer tab with live tail, search, type filtering, and structured value inspection |
@@ -767,6 +767,23 @@ Minilang Notebook includes a full **Rust** backend (`LanguageBackend`) alongside
   - `params` (`Params`), `args` (`Vec<Value>`), and `Value` constructors (including when running `.rs` files via **Params** + **Run in Rust**)
 
 See [notebooks/rust_intro.mnb](notebooks/rust_intro.mnb) for a ready-to-run walkthrough.
+
+### Built-in SQL Cells & Cross-Language Cell Mixing
+
+Any `.mnb` notebook can freely mix **Minilang**, **Rust**, and **SQL** cells in the same document:
+
+- **Per-cell language picker**: Click the language dropdown (**Minilang** | **Rust** | **SQL**) in any cell's floating toolbar, or click **+ SQL** in the notebook toolbar/footer to add a SQL cell directly.
+- **SQL Cells**:
+  - Pick any workspace `.sqlite`/`.db`/`.sqlite3` database (or `:memory:`) in the cell's **DB** bar.
+  - Queries run read-only by default and render an interactive sortable/filterable table; check **Write** to allow multi-statement DDL/DML (`CREATE TABLE`, `INSERT`, `UPDATE`, `DELETE`).
+  - **Named parameter binding**: Reference Minilang or Rust variables directly in SQL using `:var_name` (bound safely via `sqlite3_bind_*` — never string-interpolated).
+  - **Variable assignment (`as:`)**: Enter a variable name (e.g., `top_sales`) to automatically bind the query result (as a list of row maps `[{"col" is val, ...}, ...]`) into both the notebook's Minilang and Rust kernels.
+- **Minilang ↔ Rust Variable Passing**:
+  - Serializable Minilang variables automatically sync into sibling Rust cells via `params` (`params.get_list("top_sales")`, `row.get("amount")`, `params.get_int("min_amount")`, `params.get_str("tag")`).
+  - Rust cells push computed values back into Minilang and SQL cells via `export_var("name", value)`.
+  - The **Variables** drawer displays live variables across all active language kernels in the notebook.
+
+See [notebooks/polyglot_sql_rust.mnb](notebooks/polyglot_sql_rust.mnb) for an end-to-end Minilang → SQL → Rust → Minilang example.
 
 ### Specifying Cargo Dependencies
 
@@ -1589,7 +1606,67 @@ Invoke via `POST /invoke/json_summary` (or call from a `.ui` file with `exec("sc
 
 ---
 
-## 12. Troubleshooting & Gotchas
+## 12. Permissions & Role-Based Access Control (RBAC)
+
+When running in shared or multi-user environments, enable fine-grained capability-based RBAC with `--permissions-file <FILE>` and/or `--default-role <ROLE>` (or place `.mlnb-permissions.json` in the workspace root):
+
+```bash
+minilang-notebook --require-login --permissions-file .mlnb-permissions.json
+# Or enforce a read-only default role without PAM login:
+minilang-notebook --default-role viewer
+```
+
+### Built-in Preset Roles
+
+| Role | Granted Capabilities |
+|---|---|
+| `viewer` | `files:read`, `sql:read`, `ui:view` |
+| `app_user` | `ui:view`, `invoke:call`, `services:use` |
+| `analyst` | `viewer` + `files:write`, `invoke:call`, `kernel:exec`, `jobs:manage`, `services:use`, `ai:use` |
+| `developer` | `analyst` + `files:delete`, `sql:write`, `services:manage`, `schedules:manage`, `secrets:read` |
+| `admin` | All capabilities, including `secrets:write` and `admin:policy` |
+
+### Policy File Schema (`.mlnb-permissions.json`)
+
+```json
+{
+  "default_role": "viewer",
+  "roles": {
+    "sql_auditor": ["files:read", "sql:read", "ui:view"]
+  },
+  "group_roles": {
+    "wheel": "admin",
+    "devs": "developer",
+    "analysts": "analyst"
+  },
+  "user_roles": {
+    "alice": "admin"
+  },
+  "path_rules": [
+    {
+      "principal": "role:viewer",
+      "allow": ["files:write"],
+      "paths": ["sandbox/**"]
+    }
+  ],
+  "deny": [
+    {
+      "principal": "*",
+      "caps": ["files:write", "files:delete", "sql:write", "invoke:call"],
+      "paths": ["production/**"],
+      "unless_role": "admin"
+    }
+  ]
+}
+```
+
+- **Explicit `deny` always overrides `allow`** (unless the caller holds a role listed in `unless_role`).
+- Internal files (`.minilang-secrets.*` and `.mlnb-permissions.json`) are automatically hidden and protected from non-admin access.
+- Click the **Access** button in the top bar (or open **Permissions & Access Policy** from the Command Palette) to inspect your effective capabilities, simulate decisions (`POST /api/permissions/check`), or hot-reload the policy JSON live (`PUT /api/permissions/policy`).
+
+---
+
+## 13. Troubleshooting & Gotchas
 
 | Issue | Cause & Fix |
 |---|---|

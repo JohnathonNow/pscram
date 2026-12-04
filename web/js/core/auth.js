@@ -16,10 +16,112 @@ const authState = {
   required: false,
   requiredGroup: null,
   user: null,
+  permissions: null,
+  capabilities: new Set(),
+  permissionsEnforced: false,
   refreshInFlight: null,
   loginWaiters: [],
   refreshTimer: null,
 };
+
+function setPermissions(perms) {
+  authState.permissions = perms || null;
+  authState.permissionsEnforced = !!(perms && perms.enforced);
+  authState.capabilities = new Set(Array.isArray(perms?.capabilities) ? perms.capabilities : []);
+  updateAuthUI();
+  applyCapabilityGating();
+}
+
+function hasCap(cap) {
+  if (!authState.permissions || !authState.permissionsEnforced) return true;
+  return authState.capabilities.has(cap);
+}
+
+function setElementCapVisible(id, allowed, disableOnly = false) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (disableOnly) {
+    el.disabled = !allowed;
+    el.classList.toggle("cap-disabled", !allowed);
+  } else {
+    el.classList.toggle("hidden", !allowed);
+  }
+}
+
+function applyCapabilityGating() {
+  const perms = authState.permissions;
+  const roleBadge = document.getElementById("perm-role-badge");
+  const openPermBtn = document.getElementById("btn-open-permissions");
+  if (roleBadge) {
+    const primaryRole = perms?.roles?.[0] || "admin";
+    roleBadge.textContent = perms?.enforced ? primaryRole : `${primaryRole} (open)`;
+    roleBadge.dataset.role = primaryRole;
+  }
+  if (openPermBtn && perms) {
+    const rolesStr = (perms.roles || []).join(", ") || "none";
+    const mode = perms.enforced ? "Enforced" : "Open (local dev)";
+    openPermBtn.title = `Permissions (${mode}) · Roles: ${rolesStr} · ${(perms.capabilities || []).length} capabilities`;
+  }
+
+  const canSecrets = hasCap("secrets:read");
+  const canSchedules = hasCap("schedules:manage");
+  const canJobsOrSvc = hasCap("jobs:manage") || hasCap("services:manage") || hasCap("kernel:exec");
+  const canKernel = hasCap("kernel:exec");
+  const canWrite = hasCap("files:write");
+  const canAi = hasCap("ai:use");
+  const canSvcManage = hasCap("services:manage");
+  const canSqlWrite = hasCap("sql:write");
+  const canAdmin = hasCap("admin:policy");
+
+  setElementCapVisible("btn-open-secrets", canSecrets);
+  setElementCapVisible("btn-open-schedules", canSchedules);
+  setElementCapVisible("btn-open-jobs", canJobsOrSvc);
+  setElementCapVisible("btn-open-deploy", canAdmin);
+  setElementCapVisible("btn-toggle-debug", canKernel);
+  setElementCapVisible("btn-toggle-vars", canKernel);
+  setElementCapVisible("ftb-debug", canKernel);
+  setElementCapVisible("ftb-run-mini", canKernel);
+  setElementCapVisible("ftb-service", canSvcManage);
+  setElementCapVisible("ftb-agy", canAi);
+
+  setElementCapVisible("tb-run", canKernel);
+  setElementCapVisible("tb-run-all", canKernel);
+  setElementCapVisible("tb-run-above", canKernel);
+  setElementCapVisible("tb-run-below", canKernel);
+  setElementCapVisible("tb-interrupt", canKernel);
+  setElementCapVisible("tb-restart", canKernel);
+
+  setElementCapVisible("tb-save", canWrite);
+  setElementCapVisible("ftb-save", canWrite);
+  setElementCapVisible("mdtb-save", canWrite);
+  setElementCapVisible("btn-new-notebook", canWrite);
+  setElementCapVisible("btn-new-ui", canWrite);
+  setElementCapVisible("btn-new-file", canWrite);
+  setElementCapVisible("btn-new-folder", canWrite);
+  setElementCapVisible("btn-upload-files", canWrite);
+  setElementCapVisible("tb-add-code", canWrite);
+  setElementCapVisible("tb-add-md", canWrite);
+  setElementCapVisible("tb-add-sql", canWrite);
+  setElementCapVisible("footer-add-code", canWrite);
+  setElementCapVisible("footer-add-md", canWrite);
+  setElementCapVisible("footer-add-sql", canWrite);
+  setElementCapVisible("cp-save-btn", canWrite);
+  setElementCapVisible("cp-restore-btn", canWrite, true);
+
+  setElementCapVisible("sqltb-allow-write", canSqlWrite, true);
+}
+
+async function refreshPermissions() {
+  try {
+    const data = await api("/api/permissions/me");
+    if (data?.permissions) {
+      setPermissions(data.permissions);
+    }
+    return data?.permissions || null;
+  } catch {
+    return null;
+  }
+}
 
 function getStoredAccessToken() {
   try { return localStorage.getItem(AUTH_KEYS.access) || null; } catch { return null; }
@@ -149,9 +251,54 @@ window.MlnbAuth = {
   getAccessToken: getFreshAccessToken,
   refresh: refreshAuthTokens,
   isRequired: () => authState.required,
+  hasCap,
+  refreshPermissions,
 };
 
+function isWasmDemo() {
+  return typeof window !== "undefined" && !!window.__MLNB_WASM_DEMO__;
+}
+
+let demoBackendPromise = null;
+async function getDemoBackend() {
+  if (!isWasmDemo()) return null;
+  if (window.MlnbDemo) return window.MlnbDemo;
+  if (!demoBackendPromise) {
+    demoBackendPromise = import("../wasm/demo_backend.js").then((m) => m.demoBackend);
+  }
+  return demoBackendPromise;
+}
+
+function applyDemoModeGating() {
+  if (!isWasmDemo()) return;
+  document.documentElement.classList.add("wasm-demo-mode");
+  const demoPill = document.getElementById("demo-mode-pill");
+  if (demoPill) demoPill.classList.remove("hidden");
+  // Strictly hide features that require a native host server / OS processes
+  const serverOnlyIds = [
+    "btn-open-jobs",
+    "btn-open-schedules",
+    "btn-open-secrets",
+    "btn-open-deploy",
+    "btn-open-permissions",
+    "btn-toggle-debug",
+    "ftb-debug",
+    "ftb-service",
+    "ftb-agy",
+  ];
+  for (const id of serverOnlyIds) {
+    document.getElementById(id)?.classList.add("hidden");
+  }
+}
+
 async function authFetch(url, opts = {}, retryOn401 = true) {
+  if (isWasmDemo()) {
+    const s = String(url || "");
+    if (s.startsWith("/api/") || s === "/invoke" || s.startsWith("/invoke/") || s.startsWith("/ui/")) {
+      const backend = await getDemoBackend();
+      if (backend) return backend.handleFetch(s, opts);
+    }
+  }
   const headers = { ...(opts.headers || {}) };
   if (authState.required) {
     const tok = await getFreshAccessToken();
@@ -226,6 +373,7 @@ export function initAuthControls() {
         return;
       }
       saveAuthTokens(data);
+      await refreshPermissions();
       const nextUrl = new URLSearchParams(window.location.search).get("next");
       if (nextUrl && nextUrl.startsWith("/")) {
         window.location.assign(nextUrl);
@@ -290,4 +438,11 @@ export {
   authFetch,
   api,
   startAuthRefreshLoop,
+  setPermissions,
+  hasCap,
+  refreshPermissions,
+  applyCapabilityGating,
+  isWasmDemo,
+  getDemoBackend,
+  applyDemoModeGating,
 };

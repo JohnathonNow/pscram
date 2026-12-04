@@ -10,9 +10,16 @@ import {
   updateAuthUI,
   waitForLogin,
   refreshAuthTokens,
+  authFetch,
   api,
   startAuthRefreshLoop,
   initAuthControls,
+  setPermissions,
+  hasCap,
+  refreshPermissions,
+  isWasmDemo,
+  getDemoBackend,
+  applyDemoModeGating,
 } from "./core/auth.js";
 import { initModalControls } from "./core/ui_helpers.js";
 import { state, activeTab } from "./core/state.js";
@@ -118,14 +125,33 @@ async function init() {
   initDebugger();
   initEditorTools();
 
+    if (isWasmDemo()) {
+      const kLabel = document.getElementById("kernel-label");
+      if (kLabel) kLabel.textContent = "Loading WASM...";
+      const backend = await getDemoBackend();
+      await backend?.ensureReady();
+      applyDemoModeGating();
+      document.getElementById("btn-demo-reset")?.addEventListener("click", () => {
+        if (window.confirm("Reset the demo workspace back to the original sample files?")) {
+          backend?.resetDemoWorkspace();
+        }
+      });
+    }
+
     try {
       const headers = {};
       const existingTok = getStoredAccessToken();
       if (existingTok) headers["Authorization"] = `Bearer ${existingTok}`;
-      const statusRes = await fetch("/api/auth/status", { headers });
+      const statusRes = await authFetch("/api/auth/status", { headers });
       const authStatus = await statusRes.json().catch(() => ({}));
       authState.required = !!authStatus.auth_required;
       authState.requiredGroup = authStatus.required_group || null;
+      if (authStatus.permissions) {
+        setPermissions(authStatus.permissions);
+      }
+      if (isWasmDemo()) {
+        applyDemoModeGating();
+      }
       if (authState.required) {
         if (authStatus.authenticated && authStatus.user) {
           authState.user = authStatus.user;
@@ -135,8 +161,11 @@ async function init() {
           if (!refreshed) {
             await waitForLogin();
           }
+          await refreshPermissions();
         }
         startAuthRefreshLoop();
+      } else if (!authStatus.permissions) {
+        await refreshPermissions();
       }
     } catch { /* ignore */ }
 
@@ -144,6 +173,10 @@ async function init() {
       const info = await api("/api/info");
       state.rootName = info.root_name || "workspace";
       state.rootPath = info.root_path || "";
+      if (info.wasm_demo) {
+        const kLabel = document.getElementById("kernel-label");
+        if (kLabel) kLabel.textContent = "Minilang 2.17 (WASM)";
+      }
       if (Array.isArray(info.languages) && info.languages.length > 0) {
         state.languages = info.languages;
       }
@@ -166,7 +199,9 @@ async function init() {
     } catch {
       await createUntitledNotebook();
     }
-    refreshKernelList();
+    if (hasCap("kernel:exec")) {
+      refreshKernelList();
+    }
 }
 
 init();

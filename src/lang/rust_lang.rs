@@ -895,6 +895,9 @@ mod __ml_rt {
         pub fn as_map(&self) -> Option<&[(Value, Value)]> {
             match self { Value::Map(m) => Some(m.as_slice()), _ => None }
         }
+        pub fn get(&self, key: &str) -> Option<&Value> {
+            self.as_map()?.iter().find(|(k, _)| k.as_str() == Some(key)).map(|(_, v)| v)
+        }
         pub fn as_bytes(&self) -> Option<&[u8]> {
             match self { Value::Bytes(b) => Some(b.as_slice()), _ => None }
         }

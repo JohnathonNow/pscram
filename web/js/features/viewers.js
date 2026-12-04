@@ -174,6 +174,7 @@ async function openPathInTab(relPath) {
         title: file.name,
         dirty: false,
         kernelId,
+        kernelsByLang: { [doc.language]: kernelId },
         language: doc.language,
         doc,
         activeCellId: doc.cells[0].id,
@@ -221,6 +222,7 @@ async function createUntitledNotebook(doc = null, title = "Untitled.mnb", path =
     title,
     dirty: !path,
     kernelId,
+    kernelsByLang: { [nbDoc.language]: kernelId },
     language: nbDoc.language,
     doc: nbDoc,
     activeCellId: nbDoc.cells[0].id,
@@ -248,8 +250,13 @@ async function closeTab(tabId) {
   const idx = state.tabs.findIndex((t) => t.id === tabId);
   if (idx < 0) return;
   const tab = state.tabs[idx];
-  if (tab.kernelId) {
-    api(`/api/kernels/${encodeURIComponent(tab.kernelId)}`, { method: "DELETE" }).catch(() => {});
+  const kids = new Set();
+  if (tab.kernelId) kids.add(tab.kernelId);
+  if (tab.kernelsByLang) {
+    Object.values(tab.kernelsByLang).forEach((k) => { if (k) kids.add(k); });
+  }
+  for (const kid of kids) {
+    api(`/api/kernels/${encodeURIComponent(kid)}`, { method: "DELETE" }).catch(() => {});
   }
   state.tabs.splice(idx, 1);
   if (state.activeTabId === tabId) {
@@ -647,13 +654,20 @@ async function saveActiveTab() {
         version: tab.doc.version || 1,
         language: tab.doc.language || "minilang",
         title: tab.title,
-        cells: tab.doc.cells.map((c) => ({
-          id: c.id,
-          cell_type: c.cell_type,
-          source: c.source,
-          execution_count: c.execution_count ?? null,
-          output: c.output ?? null,
-        })),
+        cells: tab.doc.cells.map((c) => {
+          const out = {
+            id: c.id,
+            cell_type: c.cell_type,
+            source: c.source,
+            execution_count: c.execution_count ?? null,
+            output: c.output ?? null,
+          };
+          if (c.language) out.language = c.language;
+          if (c.sql_db) out.sql_db = c.sql_db;
+          if (c.sql_var) out.sql_var = c.sql_var;
+          if (c.sql_allow_write) out.sql_allow_write = true;
+          return out;
+        }),
       };
       const content = JSON.stringify(cleanDoc, null, 2);
       const saved = await api("/api/file", {
@@ -1109,7 +1123,13 @@ async function reloadSplitPane() {
     iframeWrap.classList.remove("hidden");
     fileWrap.classList.add("hidden");
     if (statusEl) statusEl.textContent = `Live UI: /ui/${path} (auto-reloads on Ctrl+S)`;
-    if (frame) frame.src = buildUiPreviewUrl(path);
+    if (frame) {
+      if (window.__MLNB_WASM_DEMO__ && window.MlnbDemo) {
+        await window.MlnbDemo.renderUiIntoIframe(frame, path);
+      } else {
+        frame.src = buildUiPreviewUrl(path);
+      }
+    }
     return;
   }
 
@@ -1387,6 +1407,10 @@ export function initViewers() {
   document.getElementById("split-reload-btn")?.addEventListener("click", reloadSplitPane);
   document.getElementById("split-open-ext-btn")?.addEventListener("click", () => {
     if (!splitState.path) return;
+    if (splitState.mode === "ui" && window.__MLNB_WASM_DEMO__ && window.MlnbDemo) {
+      window.MlnbDemo.openStandaloneUiWindow(splitState.path);
+      return;
+    }
     const url = splitState.mode === "ui"
       ? `/ui/${encodeURI(splitState.path)}`
       : rawFileUrl(splitState.path);

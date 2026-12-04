@@ -1,0 +1,1301 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>pSCRAM</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-toggle-sidebar" class="icon-btn" title="Toggle File Browser (Ctrl+B)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <line x1="9" y1="3" x2="9" y2="21"/>
+          </svg>
+        </button>
+        <div class="brand">
+          <span class="brand-logo">λ</span>
+          <span class="brand-name">pSCRAM</span>
+          <span class="brand-tag">Workbench</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div id="kernel-pill" class="kernel-pill" title="Active Minilang Kernel">
+          <span id="kernel-dot" class="status-dot idle"></span>
+          <span id="kernel-label">Minilang 2.17</span>
+        </div>
+        <div id="demo-mode-pill" class="demo-mode-pill hidden" title="Running Minilang 2.17 + SQLite3 locally in WebAssembly (no backend server). Edits persist in browser localStorage.">
+          <span class="demo-mode-label">WASM Demo</span>
+          <button id="btn-demo-reset" type="button" class="demo-reset-btn" title="Reset demo workspace back to initial sample files">Reset</button>
+        </div>
+        <button id="btn-command-palette" class="toolbar-chip" title="Command Palette (Ctrl+Shift+P)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="4 17 10 11 4 5"/>
+            <line x1="12" y1="19" x2="20" y2="19"/>
+          </svg>
+          <span>Commands</span>
+        </button>
+        <button id="btn-find-in-files" class="icon-btn" title="Find in Files (Ctrl+Shift+F)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+        </button>
+        <button id="btn-open-jobs" class="toolbar-chip" title="Background Jobs &amp; Active Sessions">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="5 3 19 12 5 21 5 3"/>
+          </svg>
+          <span>Jobs</span>
+          <span id="jobs-active-badge" class="jobs-count-badge hidden">0</span>
+        </button>
+        <button id="btn-open-schedules" class="toolbar-chip" title="Scheduled Jobs & Webhooks">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <polyline points="12 6 12 12 16 14"/>
+          </svg>
+          <span>Schedules</span>
+        </button>
+        <button id="btn-open-secrets" class="toolbar-chip" title="Encrypted Workspace Secrets Vault">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+          </svg>
+          <span>Secrets</span>
+        </button>
+        <button id="btn-open-deploy" class="toolbar-chip" title="Deploy Public/API-Key Apps, Routes &amp; Scoped API Keys">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="2" y1="12" x2="22" y2="12"/>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+          </svg>
+          <span>Deploy</span>
+        </button>
+        <button id="btn-open-permissions" class="toolbar-chip" title="Permissions &amp; Access Policy">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+          <span>Access</span>
+          <span id="perm-role-badge" class="perm-role-badge">admin</span>
+        </button>
+        <button id="btn-toggle-debug" class="toolbar-chip" title="Toggle Minilang Debugger">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="8" y="6" width="8" height="14" rx="4"/>
+            <path d="M10 6V4a2 2 0 1 1 4 0v2"/>
+            <line x1="3" y1="10" x2="8" y2="10"/>
+            <line x1="16" y1="10" x2="21" y2="10"/>
+            <line x1="3" y1="15" x2="8" y2="15"/>
+            <line x1="16" y1="15" x2="21" y2="15"/>
+          </svg>
+          <span>Debug</span>
+          <span id="debug-active-dot" class="debug-active-dot hidden"></span>
+        </button>
+        <button id="btn-split-pane" class="toolbar-chip" title="Toggle Split Preview Pane">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <line x1="12" y1="3" x2="12" y2="21"/>
+          </svg>
+          <span>Split</span>
+        </button>
+        <button id="btn-toggle-vars" class="toolbar-chip" title="Toggle Variable Inspector">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+          </svg>
+          <span>Variables</span>
+        </button>
+        <button id="btn-theme" class="icon-btn" title="Switch Light / Dark Theme">
+          <svg id="theme-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="5"/>
+            <line x1="12" y1="1" x2="12" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="23"/>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+            <line x1="1" y1="12" x2="3" y2="12"/>
+            <line x1="21" y1="12" x2="23" y2="12"/>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+          </svg>
+        </button>
+        <div id="auth-user-menu" class="auth-user-menu hidden">
+          <span id="auth-user-badge" class="auth-user-badge" title="Signed-in local user">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+              <circle cx="12" cy="7" r="4"/>
+            </svg>
+            <span id="auth-username">user</span>
+          </span>
+          <button id="btn-auth-refresh" class="icon-btn sm" title="Refresh Auth Token">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"/>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+          </button>
+          <button id="btn-auth-logout" class="toolbar-chip" title="Sign Out">Sign Out</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Open Files Tab Bar -->
+    <nav id="tab-bar" class="tab-bar" role="tablist" aria-label="Open files"></nav>
+
+    <!-- Main Workspace Body -->
+    <div class="workspace-body">
+      <!-- File Browser Sidebar -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-header">
+          <span class="sidebar-title">FILES</span>
+          <div class="sidebar-actions">
+            <button id="btn-new-notebook" class="icon-btn sm" title="New Minilang Notebook (.mnb)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+                <line x1="12" y1="18" x2="12" y2="12"/>
+                <line x1="9" y1="15" x2="15" y2="15"/>
+              </svg>
+            </button>
+            <button id="btn-new-ui" class="icon-btn sm" title="New Minilang UI (.ui)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <line x1="3" y1="9" x2="21" y2="9"/>
+                <line x1="9" y1="21" x2="9" y2="9"/>
+              </svg>
+            </button>
+            <button id="btn-new-file" class="icon-btn sm" title="New Minilang Script / File">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
+                <polyline points="13 2 13 9 20 9"/>
+              </svg>
+            </button>
+            <button id="btn-new-folder" class="icon-btn sm" title="New Folder">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                <line x1="12" y1="11" x2="12" y2="17"/>
+                <line x1="9" y1="14" x2="15" y2="14"/>
+              </svg>
+            </button>
+            <button id="btn-upload-files" class="icon-btn sm" title="Upload Files into Current Folder">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </button>
+            <input id="file-upload-input" type="file" multiple class="hidden" />
+            <button id="btn-toggle-hidden" class="icon-btn sm" title="Toggle Hidden Files">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+            <button id="btn-refresh-files" class="icon-btn sm" title="Refresh Files">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="23 4 23 10 17 10"/>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="sidebar-search">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="file-search-input" type="text" placeholder="Filter or search files..." autocomplete="off" />
+          <button id="btn-clear-search" class="clear-search hidden" title="Clear search">&times;</button>
+        </div>
+
+        <div id="breadcrumbs" class="breadcrumbs"></div>
+
+        <div id="file-list" class="file-list" role="tree"></div>
+        <div id="sidebar-dropzone" class="sidebar-dropzone hidden">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <span id="sidebar-dropzone-label">Drop files to upload</span>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-section-header">
+            <div class="sidebar-section-label">ACTIVE KERNELS</div>
+            <button id="btn-manage-sessions" type="button" class="sidebar-manage-link" title="Manage Jobs &amp; Sessions">Manage</button>
+          </div>
+          <div id="kernel-list" class="kernel-list"></div>
+        </div>
+      </aside>
+
+      <!-- Sidebar Resize Handle -->
+      <div id="sidebar-resizer" class="resizer" title="Drag to resize sidebar"></div>
+
+      <!-- Main Editor / Notebook Pane -->
+      <main class="main-pane">
+        <!-- Context Toolbar (changes for Notebook vs Script/File) -->
+        <div id="notebook-toolbar" class="editor-toolbar">
+          <div class="toolbar-group">
+            <button id="tb-save" class="tb-btn" title="Save Notebook (Ctrl+S)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                <polyline points="17 21 17 13 7 13 7 21"/>
+                <polyline points="7 3 7 8 15 8"/>
+              </svg>
+              <span>Save</span>
+            </button>
+            <span class="tb-sep"></span>
+            <button id="tb-add-code" class="tb-btn" title="Insert Code Cell Below">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="12" y1="5" x2="12" y2="19"/>
+                <line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              <span>Code</span>
+            </button>
+            <button id="tb-add-md" class="tb-btn" title="Insert Markdown Cell Below">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="12" y1="5" x2="12" y2="19"/>
+                <line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              <span>Markdown</span>
+            </button>
+            <button id="tb-add-sql" class="tb-btn" title="Insert SQL Query Cell Below">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+              </svg>
+              <span>SQL</span>
+            </button>
+            <span class="tb-sep"></span>
+            <button id="tb-run" class="tb-btn primary" title="Run Selected Cell (Shift+Enter)">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <polygon points="5 3 19 12 5 21 5 3"/>
+              </svg>
+              <span>Run</span>
+            </button>
+            <button id="tb-run-all" class="tb-btn" title="Run All Cells">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <polygon points="3 4 13 12 3 20 3 4"/>
+                <polygon points="12 4 22 12 12 20 12 4"/>
+              </svg>
+              <span>Run All</span>
+            </button>
+            <button id="tb-run-above" class="tb-btn" title="Run All Cells Above Selected Cell">
+              <span>Run Above</span>
+            </button>
+            <button id="tb-run-below" class="tb-btn" title="Run Selected Cell &amp; All Below">
+              <span>Run Below</span>
+            </button>
+            <button id="tb-interrupt" class="tb-btn danger-hover" title="Interrupt Kernel">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <rect x="5" y="5" width="14" height="14" rx="2"/>
+              </svg>
+              <span>Stop</span>
+            </button>
+            <button id="tb-restart" class="tb-btn" title="Restart Kernel">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="23 4 23 10 17 10"/>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+              </svg>
+              <span>Restart</span>
+            </button>
+            <span class="tb-sep"></span>
+            <button id="tb-clear-outputs" class="tb-btn" title="Clear All Outputs">
+              <span>Clear Outputs</span>
+            </button>
+            <button id="tb-checkpoints" class="tb-btn" title="Notebook Checkpoints, History &amp; Diff">
+              <span>Checkpoints</span>
+            </button>
+            <button id="tb-export-mini" class="tb-btn" title="Export notebook as script">
+              <span>Export Script</span>
+            </button>
+            <span class="tb-sep"></span>
+            <label class="tb-lang-wrap" title="Notebook Kernel Language">
+              <span>Kernel:</span>
+              <select id="tb-lang-select" class="tb-lang-select"></select>
+            </label>
+          </div>
+        </div>
+
+        <!-- Text/Script File Toolbar (shown when viewing a non-notebook file) -->
+        <div id="file-toolbar" class="editor-toolbar hidden">
+          <div class="toolbar-group">
+            <button id="ftb-save" class="tb-btn primary" title="Save File (Ctrl+S)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                <polyline points="17 21 17 13 7 13 7 21"/>
+                <polyline points="7 3 7 8 15 8"/>
+              </svg>
+              <span>Save</span>
+            </button>
+            <button id="ftb-run-mini" class="tb-btn" title="Execute script in REPL output panel">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <polygon points="5 3 19 12 5 21 5 3"/>
+              </svg>
+              <span>Run in Minilang</span>
+            </button>
+            <button id="ftb-debug" class="tb-btn hidden" title="Start Interactive Minilang Debugger">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="8" y="6" width="8" height="14" rx="4"/>
+                <path d="M10 6V4a2 2 0 1 1 4 0v2"/>
+                <line x1="3" y1="10" x2="8" y2="10"/>
+                <line x1="16" y1="10" x2="21" y2="10"/>
+                <line x1="3" y1="15" x2="8" y2="15"/>
+                <line x1="16" y1="15" x2="21" y2="15"/>
+              </svg>
+              <span>Debug</span>
+            </button>
+            <button id="ftb-params" class="tb-btn hidden" title="Configure Params passed to Run &amp; Debug">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="4" y1="21" x2="4" y2="14"/>
+                <line x1="4" y1="10" x2="4" y2="3"/>
+                <line x1="12" y1="21" x2="12" y2="12"/>
+                <line x1="12" y1="8" x2="12" y2="3"/>
+                <line x1="20" y1="21" x2="20" y2="16"/>
+                <line x1="20" y1="12" x2="20" y2="3"/>
+                <line x1="1" y1="14" x2="7" y2="14"/>
+                <line x1="9" y1="8" x2="15" y2="8"/>
+                <line x1="17" y1="16" x2="23" y2="16"/>
+              </svg>
+              <span>Params</span>
+              <span id="ftb-params-badge" class="params-count-badge hidden">0</span>
+            </button>
+            <button id="ftb-service" class="tb-btn hidden" title="Run this script as a persistent Background Service for UIs">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="3"/>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+              </svg>
+              <span>Service</span>
+            </button>
+            <button id="ftb-invoke-mini" class="tb-btn" title="Invoke via POST /invoke with tagged JSON parameters">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+              </svg>
+              <span>Invoke (/invoke)</span>
+            </button>
+            <button id="ftb-launch-ui" class="tb-btn" title="Open as Standalone Minilang UI (/ui/...)">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <line x1="3" y1="9" x2="21" y2="9"/>
+              </svg>
+              <span>Launch UI</span>
+            </button>
+            <button id="ftb-split-preview" class="tb-btn" title="Open Live Side-by-Side Preview">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <line x1="12" y1="3" x2="12" y2="21"/>
+              </svg>
+              <span>Split Preview</span>
+            </button>
+            <button id="ftb-open-as-nb" class="tb-btn" title="Convert & Open as Interactive Notebook">
+              <span>Open as Notebook</span>
+            </button>
+            <span class="tb-sep"></span>
+            <button id="ftb-agy" class="tb-btn agy-btn" title="Ask Google Antigravity (agy) about this script (Ctrl+K)">
+              <span class="agy-spark">✦</span>
+              <span>Ask agy</span>
+            </button>
+          </div>
+          <span id="ftb-meta" class="tb-meta"></span>
+        </div>
+
+        <!-- Media Viewer Toolbar (shown when viewing an image or PDF file) -->
+        <div id="media-toolbar" class="editor-toolbar hidden">
+          <div class="toolbar-group">
+            <div id="mtb-image-controls" class="toolbar-group">
+              <button id="mtb-zoom-out" class="tb-btn" title="Zoom Out">&minus;</button>
+              <span id="mtb-zoom-label" class="tb-meta" style="min-width:44px;text-align:center">Fit</span>
+              <button id="mtb-zoom-in" class="tb-btn" title="Zoom In">+</button>
+              <button id="mtb-zoom-fit" class="tb-btn" title="Fit to Window">Fit</button>
+              <button id="mtb-zoom-100" class="tb-btn" title="Actual Size (100%)">100%</button>
+              <button id="mtb-rotate" class="tb-btn" title="Rotate 90° Clockwise">Rotate</button>
+              <span class="tb-sep"></span>
+            </div>
+            <button id="mtb-edit-svg" class="tb-btn hidden" title="Open SVG XML in Text Editor">Edit Source</button>
+            <button id="mtb-open-external" class="tb-btn" title="Open Raw File in New Browser Tab">Open in New Tab</button>
+            <button id="mtb-download" class="tb-btn primary" title="Download File">Download</button>
+          </div>
+          <span id="mtb-meta" class="tb-meta"></span>
+        </div>
+
+        <!-- Markdown Viewer Toolbar -->
+        <div id="md-toolbar" class="editor-toolbar hidden">
+          <div class="toolbar-group">
+            <button id="mdtb-save" class="tb-btn primary" title="Save Markdown (Ctrl+S)">Save</button>
+            <span class="tb-sep"></span>
+            <div class="tb-segmented" role="group" aria-label="Markdown view mode">
+              <button id="mdtb-mode-preview" class="tb-seg-btn active" data-mode="preview">Preview</button>
+              <button id="mdtb-mode-split" class="tb-seg-btn" data-mode="split">Split</button>
+              <button id="mdtb-mode-edit" class="tb-seg-btn" data-mode="edit">Edit</button>
+            </div>
+          </div>
+          <span id="mdtb-meta" class="tb-meta"></span>
+        </div>
+
+        <!-- Log Viewer Toolbar -->
+        <div id="log-toolbar" class="editor-toolbar hidden">
+          <div class="toolbar-group">
+            <input id="ltb-search" class="log-filter-input" type="text" placeholder="Filter log entries..." autocomplete="off" />
+            <select id="ltb-type-select" class="tb-lang-select" title="Filter by value type">
+              <option value="all">All types</option>
+            </select>
+            <button id="ltb-order" class="tb-btn" title="Toggle Newest / Oldest First">Newest First</button>
+            <button id="ltb-refresh" class="tb-btn" title="Reload Log File">Refresh</button>
+            <button id="ltb-live" class="tb-btn" title="Auto-refresh every 2 seconds">Live Tail: Off</button>
+            <button id="ltb-edit-raw" class="tb-btn hidden" title="Open Plain-Text Log in Editor">Edit Text</button>
+            <button id="ltb-download" class="tb-btn" title="Download Log File">Download</button>
+          </div>
+          <span id="ltb-meta" class="tb-meta"></span>
+        </div>
+
+        <!-- SQLite Browser Toolbar -->
+        <div id="sqlite-toolbar" class="editor-toolbar hidden">
+          <div class="toolbar-group">
+            <div class="tb-segmented" role="group" aria-label="SQLite view mode">
+              <button id="sqltb-mode-table" type="button" class="tb-seg-btn active" data-sql-mode="table">Table</button>
+              <button id="sqltb-mode-cluster" type="button" class="tb-seg-btn" data-sql-mode="cluster">Cluster Graph</button>
+            </div>
+            <span class="tb-sep"></span>
+            <button id="sqltb-run" class="tb-btn primary" title="Execute SQL Query (Ctrl+Enter)">Run SQL</button>
+            <button id="sqltb-refresh" class="tb-btn" title="Reload Schema">Refresh Schema</button>
+            <label class="tb-check-label" title="Allow INSERT/UPDATE/DELETE/CREATE statements">
+              <input id="sqltb-allow-write" type="checkbox" />
+              <span>Allow writes</span>
+            </label>
+            <button id="sqltb-download" class="tb-btn" title="Download SQLite Database">Download</button>
+          </div>
+          <span id="sqltb-meta" class="tb-meta"></span>
+        </div>
+
+        <!-- Tabular CSV/TSV Data Viewer Toolbar -->
+        <div id="data-toolbar" class="editor-toolbar hidden">
+          <div class="toolbar-group">
+            <button id="dtb-edit-raw" class="tb-btn" title="Open Raw Text in Editor">Edit Raw Text</button>
+            <button id="dtb-download" class="tb-btn" title="Download File">Download</button>
+          </div>
+          <span id="dtb-meta" class="tb-meta"></span>
+        </div>
+
+        <!-- Inline Find & Replace Bar (Ctrl+F / Ctrl+H) -->
+        <div id="find-replace-bar" class="find-replace-bar hidden" role="search">
+          <div class="fr-row">
+            <input id="fr-find-input" class="fr-input" type="text" placeholder="Find..." autocomplete="off" />
+            <button id="fr-case-btn" type="button" class="tb-btn fr-btn" title="Match Case">Aa</button>
+            <span id="fr-count" class="fr-count">0 / 0</span>
+            <button id="fr-prev-btn" type="button" class="tb-btn fr-btn" title="Previous Match (Shift+Enter)">&uarr;</button>
+            <button id="fr-next-btn" type="button" class="tb-btn fr-btn" title="Next Match (Enter)">&darr;</button>
+            <button id="fr-toggle-replace" type="button" class="tb-btn fr-btn" title="Toggle Replace">Replace</button>
+            <button id="fr-close-btn" type="button" class="icon-btn sm" title="Close (Esc)">&times;</button>
+          </div>
+          <div id="fr-replace-row" class="fr-row hidden">
+            <input id="fr-replace-input" class="fr-input" type="text" placeholder="Replace with..." autocomplete="off" />
+            <button id="fr-replace-btn" type="button" class="tb-btn fr-btn">Replace</button>
+            <button id="fr-replace-all-btn" type="button" class="tb-btn fr-btn">Replace All</button>
+          </div>
+        </div>
+
+        <!-- Inline File Diagnostics Banner -->
+        <div id="file-diag-banner" class="file-diag-banner hidden">
+          <span id="file-diag-text"></span>
+          <div class="toolbar-group">
+            <button id="file-diag-jump" type="button" class="tb-btn fr-btn">Jump to Line</button>
+            <button id="file-diag-clear" type="button" class="icon-btn sm" title="Dismiss">&times;</button>
+          </div>
+        </div>
+
+        <!-- Clickable import(...) Go-to-Definition Pill -->
+        <button id="editor-goto-pill" type="button" class="editor-goto-pill hidden" title="Go to imported file (F12 or Ctrl+Click)"></button>
+
+        <!-- Notebook Canvas -->
+        <div id="notebook-view" class="notebook-scroll">
+          <div id="cells-container" class="cells-container"></div>
+          <div class="add-cell-footer">
+            <button id="footer-add-code" class="ghost-add-btn">+ Code Cell</button>
+            <button id="footer-add-sql" class="ghost-add-btn">+ SQL Cell</button>
+            <button id="footer-add-md" class="ghost-add-btn">+ Markdown Cell</button>
+          </div>
+        </div>
+
+        <!-- Text File Viewer/Editor -->
+        <div id="file-view" class="file-editor-pane hidden">
+          <div id="file-params-panel" class="file-params-panel hidden">
+            <div class="file-params-header">
+              <div class="toolbar-group">
+                <strong>Params (JSON)</strong>
+                <span id="file-params-status" class="tb-meta">Bound as <code>Params</code> map &amp; top-level identifiers for Run &amp; Debug</span>
+              </div>
+              <div class="toolbar-group">
+                <button id="btn-file-params-detect" type="button" class="tb-btn" style="height:22px;font-size:11px;padding:0 8px" title="Scan script for Params[...] or params.get_*(...) keys">Detect</button>
+                <button id="btn-file-params-run" type="button" class="tb-btn primary" style="height:22px;font-size:11px;padding:0 8px">Run</button>
+                <button id="btn-file-params-debug" type="button" class="tb-btn" style="height:22px;font-size:11px;padding:0 8px">Debug</button>
+                <button id="btn-file-params-clear" type="button" class="tb-btn" style="height:22px;font-size:11px;padding:0 8px">Clear</button>
+                <button id="btn-file-params-close" type="button" class="icon-btn sm" title="Hide Params">&times;</button>
+              </div>
+            </div>
+            <textarea id="file-params-textarea" class="file-params-textarea" rows="3" spellcheck="false" placeholder='Plain or tagged JSON object, e.g. {"name": "Ada", "repeat": 3}'></textarea>
+          </div>
+          <div id="file-editor-shell" class="file-editor-shell">
+            <div id="file-editor-gutter" class="file-editor-gutter" aria-hidden="true"></div>
+            <div class="file-editor-surface">
+              <pre id="file-editor-highlight" class="file-editor-highlight" aria-hidden="true"></pre>
+              <textarea id="file-editor-textarea" class="file-editor-textarea" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+            </div>
+          </div>
+          <div id="file-agy-panel" class="file-agy-panel hidden">
+            <div class="agy-header">
+              <div class="agy-title-wrap">
+                <span class="agy-spark">✦</span>
+                <strong>Antigravity (agy)</strong>
+                <span id="file-agy-selection-badge" class="agy-sel-badge hidden"></span>
+                <span id="file-agy-status" class="tb-meta"></span>
+              </div>
+              <div class="toolbar-group">
+                <button id="btn-file-agy-reset" class="tb-btn" style="height:22px;font-size:11px;padding:0 7px" title="Start a fresh agy conversation">New Thread</button>
+                <button id="btn-file-agy-close" class="icon-btn sm" title="Close">&times;</button>
+              </div>
+            </div>
+            <div class="agy-chips">
+              <button type="button" class="agy-chip" data-file-agy-action="explain" data-file-agy-prompt="Explain what this script does.">Explain</button>
+              <button type="button" class="agy-chip" data-file-agy-action="fix" data-file-agy-prompt="Find and fix any bugs or errors in this script.">Fix Bugs</button>
+              <button type="button" class="agy-chip" data-file-agy-action="refactor" data-file-agy-prompt="Refactor and improve clarity and error handling.">Refactor</button>
+              <button type="button" class="agy-chip" data-file-agy-action="edit" data-file-agy-prompt="Add concise comments and usage documentation.">Add Docs</button>
+            </div>
+            <div class="agy-prompt-row">
+              <input id="file-agy-input" class="agy-input" type="text" placeholder="Ask agy to explain, edit, fix, or generate code in this script... (Enter to send)" autocomplete="off" />
+              <button id="btn-file-agy-send" class="tb-btn primary">Ask</button>
+              <button id="btn-file-agy-cancel" class="tb-btn danger-hover hidden">Cancel</button>
+            </div>
+            <div id="file-agy-response-wrap" class="agy-response-wrap hidden">
+              <div id="file-agy-response" class="agy-response md-rendered"></div>
+              <div id="file-agy-apply-bar" class="agy-apply-bar hidden">
+                <button id="btn-file-agy-replace-sel" class="tb-btn primary hidden">Replace Selection</button>
+                <button id="btn-file-agy-replace-all" class="tb-btn primary">Replace File</button>
+                <button id="btn-file-agy-append" class="tb-btn">Append to File</button>
+                <button id="btn-file-agy-copy" class="tb-btn">Copy Code</button>
+              </div>
+            </div>
+          </div>
+          <div id="file-invoke-panel" class="file-invoke-panel hidden">
+            <div class="file-run-output-header">
+              <span>Invoke Script via <code id="invoke-endpoint-label">POST /invoke</code></span>
+              <div style="display:flex;align-items:center;gap:6px">
+                <button id="btn-copy-curl" class="tb-btn" style="height:22px;font-size:11.5px;padding:0 8px">Copy curl</button>
+                <button id="btn-run-invoke" class="tb-btn primary" style="height:22px;font-size:11.5px;padding:0 10px">Send Request</button>
+                <button id="btn-close-invoke" class="icon-btn sm">&times;</button>
+              </div>
+            </div>
+            <div class="invoke-grid">
+              <div class="invoke-col">
+                <div class="invoke-col-label">
+                  <span>Request Payload (Tagged JSON)</span>
+                  <input id="invoke-fn-input" class="invoke-fn-input" type="text" placeholder="Optional function name (e.g. scale)" />
+                </div>
+                <textarea id="invoke-params-textarea" class="invoke-textarea" spellcheck="false"></textarea>
+              </div>
+              <div class="invoke-col">
+                <div class="invoke-col-label">
+                  <span>Response</span>
+                  <span id="invoke-status-badge" class="tb-meta"></span>
+                </div>
+                <pre id="invoke-response-pre" class="invoke-response-pre">Click "Send Request" to call POST /invoke with the tagged JSON payload.</pre>
+              </div>
+            </div>
+          </div>
+          <div id="file-run-output" class="file-run-output hidden">
+            <div class="file-run-output-header">
+              <span>Minilang Output</span>
+              <button id="btn-close-file-output" class="icon-btn sm">&times;</button>
+            </div>
+            <div id="file-run-output-body" class="file-run-output-body"></div>
+          </div>
+        </div>
+
+        <!-- Image & PDF Media Viewer -->
+        <div id="media-view" class="media-viewer-pane hidden">
+          <div id="media-image-stage" class="media-image-stage hidden">
+            <img id="media-image-el" class="media-image-el fit" alt="" />
+          </div>
+          <div id="media-pdf-stage" class="media-pdf-stage hidden">
+            <iframe id="media-pdf-frame" class="media-pdf-frame" title="PDF Viewer"></iframe>
+          </div>
+        </div>
+
+        <!-- Markdown Document Viewer / Split Editor -->
+        <div id="markdown-view" class="markdown-viewer-pane hidden">
+          <div id="md-editor-pane" class="md-editor-pane hidden">
+            <textarea id="md-editor-textarea" class="md-doc-textarea" spellcheck="true" placeholder="Write Markdown..."></textarea>
+          </div>
+          <div id="md-preview-pane" class="md-preview-pane">
+            <article id="md-preview-content" class="md-rendered md-doc-article"></article>
+          </div>
+        </div>
+
+        <!-- Structured & Plain-Text Log Viewer -->
+        <div id="log-view" class="log-viewer-pane hidden">
+          <div id="log-entries-list" class="log-entries-list"></div>
+        </div>
+
+        <!-- SQLite Database Browser -->
+        <div id="sqlite-view" class="sqlite-viewer-pane hidden">
+          <aside class="sqlite-schema-pane">
+            <div class="sidebar-section-label" style="padding:8px 10px 4px">TABLES &amp; VIEWS</div>
+            <div id="sqlite-schema-list" class="sqlite-schema-list"></div>
+          </aside>
+          <section class="sqlite-query-pane">
+            <div id="sqlite-editor-wrap" class="sqlite-editor-wrap">
+              <textarea id="sqlite-sql-input" class="sqlite-sql-editor" spellcheck="false" placeholder="SELECT * FROM ... LIMIT 100;  (Ctrl+Enter to execute)"></textarea>
+            </div>
+            <div id="sqlite-results-body" class="sqlite-results-body">
+              <div class="log-empty">Select a table on the left or run a SQL query above.</div>
+            </div>
+            <div id="sqlite-cluster-pane" class="sqlite-cluster-pane hidden">
+              <div class="sqlite-cluster-controls">
+                <label class="sqlc-field">
+                  <span>Source</span>
+                  <select id="sqlc-source" class="tb-lang-select"></select>
+                </label>
+                <label class="sqlc-field">
+                  <span>X Column</span>
+                  <select id="sqlc-x" class="tb-lang-select"></select>
+                </label>
+                <label class="sqlc-field">
+                  <span>Y Column</span>
+                  <select id="sqlc-y" class="tb-lang-select"></select>
+                </label>
+                <label class="sqlc-field">
+                  <span>Color</span>
+                  <select id="sqlc-color" class="tb-lang-select"></select>
+                </label>
+                <label class="sqlc-field">
+                  <span>Algorithm</span>
+                  <select id="sqlc-algo" class="tb-lang-select">
+                    <option value="auto">Auto (Direct / PCA)</option>
+                    <option value="direct">Direct (X vs Y)</option>
+                    <option value="pca">PCA (2D)</option>
+                    <option value="tsne">t-SNE (2D)</option>
+                    <option value="kmeans_pca">K-Means + PCA</option>
+                    <option value="per_col_pca">Per-Column PCA (1D X, 1D Y)</option>
+                  </select>
+                </label>
+                <label id="sqlc-k-wrap" class="sqlc-field hidden">
+                  <span>K</span>
+                  <input id="sqlc-k" type="number" class="sqlc-num-input" min="2" max="16" value="4" />
+                </label>
+                <label class="sqlc-field">
+                  <span>Rows</span>
+                  <select id="sqlc-limit" class="tb-lang-select">
+                    <option value="500">500</option>
+                    <option value="1000" selected>1,000</option>
+                    <option value="2500">2,500</option>
+                    <option value="5000">5,000</option>
+                  </select>
+                </label>
+                <button id="sqlc-plot-btn" type="button" class="tb-btn primary">Plot</button>
+              </div>
+              <div id="sqlc-graph-host" class="sqlite-cluster-host">
+                <div class="log-empty">Choose columns above and click Plot to generate a cluster graph.</div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- CSV / TSV Tabular Data Viewer -->
+        <div id="data-view" class="data-viewer-pane hidden">
+          <div id="data-table-host" class="data-table-host"></div>
+        </div>
+      </main>
+
+      <!-- Split Pane Resize Handle & Side-by-Side Live Preview / File Pane -->
+      <div id="split-resizer" class="resizer hidden" title="Drag to resize split pane"></div>
+      <aside id="split-pane" class="split-pane hidden">
+        <div class="split-pane-header">
+          <div class="split-pane-left">
+            <select id="split-mode-select" class="tb-lang-select" title="Split pane mode">
+              <option value="ui">Live UI Preview</option>
+              <option value="file">File Preview</option>
+            </select>
+            <input id="split-path-input" class="split-path-input" type="text" placeholder="Path (e.g. uis/counter.ui)" autocomplete="off" />
+          </div>
+          <div class="split-pane-actions">
+            <label class="tb-check-label" title="Reload preview automatically on Save (Ctrl+S)">
+              <input id="split-auto-reload" type="checkbox" checked />
+              <span>Auto</span>
+            </label>
+            <button id="split-reload-btn" type="button" class="icon-btn sm" title="Reload Split Preview">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="23 4 23 10 17 10"/>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+              </svg>
+            </button>
+            <button id="split-open-ext-btn" type="button" class="icon-btn sm" title="Open in New Tab">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                <polyline points="15 3 21 3 21 9"/>
+                <line x1="10" y1="14" x2="21" y2="3"/>
+              </svg>
+            </button>
+            <button id="split-close-btn" type="button" class="icon-btn sm" title="Close Split Pane">&times;</button>
+          </div>
+        </div>
+        <div id="split-pane-status" class="split-pane-status"></div>
+        <div id="split-iframe-wrap" class="split-iframe-wrap">
+          <iframe id="split-ui-frame" class="split-ui-frame" title="Live UI Split Preview"></iframe>
+        </div>
+        <div id="split-file-wrap" class="split-file-wrap hidden">
+          <div id="split-file-body" class="split-file-body"></div>
+        </div>
+      </aside>
+
+      <!-- Right Debugger Drawer -->
+      <aside id="debug-drawer" class="debug-drawer hidden">
+        <div class="sidebar-header">
+          <div class="dbg-head-left">
+            <span class="sidebar-title">DEBUGGER</span>
+            <span id="dbg-status-badge" class="dbg-status-badge idle">Idle</span>
+          </div>
+          <div class="sidebar-actions">
+            <button id="btn-close-debug" class="icon-btn sm" title="Close Debugger">&times;</button>
+          </div>
+        </div>
+        <div class="dbg-transport">
+          <button id="dbg-btn-start" class="tb-btn primary dbg-tbtn" title="Start Debugging Active Script or Cell">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>Start</span>
+          </button>
+          <button id="dbg-btn-continue" class="tb-btn dbg-tbtn" title="Continue (F5)" disabled>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="6 4 18 12 6 20 6 4"/><rect x="18" y="4" width="2.5" height="16"/></svg>
+            <span>Cont</span>
+          </button>
+          <button id="dbg-btn-step-over" class="tb-btn dbg-tbtn" title="Step Over (F10)" disabled>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 13a7 7 0 0 1 14 0"/><polyline points="16 10 19 13 16 16"/><circle cx="12" cy="18" r="2" fill="currentColor"/></svg>
+            <span>Over</span>
+          </button>
+          <button id="dbg-btn-step-in" class="tb-btn dbg-tbtn" title="Step In (F11)" disabled>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="3" x2="12" y2="15"/><polyline points="8 11 12 15 16 11"/><circle cx="12" cy="19" r="2" fill="currentColor"/></svg>
+            <span>In</span>
+          </button>
+          <button id="dbg-btn-step-out" class="tb-btn dbg-tbtn" title="Step Out (Shift+F11)" disabled>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="15" x2="12" y2="3"/><polyline points="8 7 12 3 16 7"/><circle cx="12" cy="19" r="2" fill="currentColor"/></svg>
+            <span>Out</span>
+          </button>
+          <button id="dbg-btn-stop" class="tb-btn danger-hover dbg-tbtn" title="Stop Debugging (Shift+F5)" disabled>
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+            <span>Stop</span>
+          </button>
+        </div>
+        <div class="dbg-options-bar">
+          <label class="dbg-check"><input id="dbg-opt-stop-entry" type="checkbox" checked /><span>Stop on entry</span></label>
+          <label class="dbg-check"><input id="dbg-opt-break-error" type="checkbox" checked /><span>Break on error</span></label>
+        </div>
+        <details id="dbg-params-details" class="dbg-params-details">
+          <summary class="dbg-params-summary">
+            <span>Params (JSON)</span>
+            <span id="dbg-params-badge" class="params-count-badge hidden">0</span>
+          </summary>
+          <div class="dbg-params-body">
+            <textarea id="dbg-params-textarea" class="dbg-params-textarea" rows="3" spellcheck="false" placeholder='e.g. {"name": "Ada", "repeat": 3}'></textarea>
+            <div id="dbg-params-status" class="dbg-params-status"></div>
+          </div>
+        </details>
+        <div id="dbg-loc-banner" class="dbg-loc-banner hidden"></div>
+        <div class="dbg-body">
+          <section class="dbg-section">
+            <div class="dbg-section-head">
+              <span class="dbg-section-title">SOURCE</span>
+              <span id="dbg-source-name" class="dbg-section-meta"></span>
+            </div>
+            <div id="dbg-source-lines" class="dbg-source-lines">
+              <div class="dbg-empty">Click <strong>Debug</strong> on any <code>.mini</code> script or Minilang notebook cell, or click line numbers in the gutter to set breakpoints.</div>
+            </div>
+          </section>
+
+          <section class="dbg-section">
+            <div class="dbg-section-head">
+              <span class="dbg-section-title">LOCALS</span>
+              <span id="dbg-locals-meta" class="dbg-section-meta"></span>
+            </div>
+            <div id="dbg-locals-list" class="dbg-list">
+              <div class="dbg-empty">No active frame.</div>
+            </div>
+          </section>
+
+          <section class="dbg-section">
+            <div class="dbg-section-head">
+              <span class="dbg-section-title">CALL STACK</span>
+              <span id="dbg-frames-meta" class="dbg-section-meta"></span>
+            </div>
+            <div id="dbg-frames-list" class="dbg-list">
+              <div class="dbg-empty">Not paused.</div>
+            </div>
+          </section>
+
+          <section class="dbg-section">
+            <div class="dbg-section-head">
+              <span class="dbg-section-title">DEBUG CONSOLE (FRAME EVAL)</span>
+            </div>
+            <form id="dbg-eval-form" class="dbg-eval-form">
+              <input id="dbg-eval-input" class="dbg-eval-input" type="text" placeholder="Evaluate expression in paused frame (e.g. x + 1)..." autocomplete="off" disabled />
+              <button id="dbg-eval-btn" type="submit" class="tb-btn primary" style="height:26px;font-size:11.5px;padding:0 10px" disabled>Eval</button>
+            </form>
+            <div id="dbg-eval-history" class="dbg-eval-history"></div>
+          </section>
+
+          <section class="dbg-section">
+            <div class="dbg-section-head">
+              <span class="dbg-section-title">BREAKPOINTS</span>
+              <button id="dbg-btn-clear-bps" type="button" class="sidebar-manage-link" title="Clear all breakpoints">Clear All</button>
+            </div>
+            <div id="dbg-bp-list" class="dbg-list">
+              <div class="dbg-empty">No breakpoints set. Click a gutter line number to add one.</div>
+            </div>
+          </section>
+
+          <section class="dbg-section">
+            <div class="dbg-section-head">
+              <span class="dbg-section-title">OUTPUT</span>
+            </div>
+            <div id="dbg-output-box" class="dbg-output-box">
+              <div class="dbg-empty">No output yet.</div>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <!-- Right Variable Inspector Drawer -->
+      <aside id="vars-drawer" class="vars-drawer hidden">
+        <div class="sidebar-header">
+          <span class="sidebar-title">VARIABLES</span>
+          <div class="sidebar-actions">
+            <button id="btn-refresh-vars" class="icon-btn sm" title="Refresh Variables">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="23 4 23 10 17 10"/>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+              </svg>
+            </button>
+            <button id="btn-close-vars" class="icon-btn sm" title="Close">&times;</button>
+          </div>
+        </div>
+        <div id="vars-content" class="vars-content">
+          <div class="vars-empty">No variables defined yet.<br/>Run a cell with <code>var x := 42</code> or <code>let f := ...</code></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Bottom Status Bar -->
+    <footer class="statusbar">
+      <div class="status-left">
+        <span id="status-path">Untitled.mnb</span>
+        <span class="status-sep">|</span>
+        <span id="status-cells">0 cells</span>
+      </div>
+      <div class="status-right">
+        <span class="shortcut-hint"><kbd>Shift</kbd>+<kbd>Enter</kbd> Run</span>
+        <span class="shortcut-hint"><kbd>Ctrl</kbd>+<kbd>S</kbd> Save</span>
+        <span class="shortcut-hint"><kbd>Ctrl</kbd>+<kbd>K</kbd> agy</span>
+        <span class="shortcut-hint"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> Commands</span>
+        <span class="shortcut-hint"><kbd>Tab</kbd> Complete</span>
+        <span class="status-sep">|</span>
+        <span id="status-kernel">Kernel idle</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Autocomplete Popup -->
+  <div id="autocomplete-popup" class="autocomplete-popup hidden"></div>
+
+  <!-- Modal Dialog -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modal-title">Dialog</h3>
+        <button id="modal-close" class="icon-btn sm">&times;</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div class="modal-footer">
+        <button id="modal-cancel" class="tb-btn">Cancel</button>
+        <button id="modal-confirm" class="tb-btn primary">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Media Lightbox Modal (for expanded notebook previews) -->
+  <div id="media-lightbox" class="media-lightbox hidden" role="dialog" aria-modal="true">
+    <div class="media-lightbox-dialog">
+      <div class="media-lightbox-header">
+        <span id="media-lightbox-title" class="media-lightbox-title">Preview</span>
+        <div class="toolbar-group">
+          <button id="media-lightbox-open-tab" class="tb-btn hidden">Open in Tab</button>
+          <a id="media-lightbox-download" class="tb-btn primary" download>Download</a>
+          <button id="media-lightbox-close" class="icon-btn sm" title="Close (Esc)">&times;</button>
+        </div>
+      </div>
+      <div id="media-lightbox-body" class="media-lightbox-body"></div>
+    </div>
+  </div>
+
+  <!-- Local Login Overlay (shown only when server requires login) -->
+  <div id="login-overlay" class="login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="brand-logo">λ</span>
+        <div>
+          <h2 id="login-title" class="login-title">Sign In</h2>
+          <div class="login-subtitle">Authenticate with your local machine account</div>
+        </div>
+      </div>
+      <div id="login-group-banner" class="login-group-banner hidden"></div>
+      <form id="login-form" class="login-form" autocomplete="on">
+        <label class="login-field">
+          <span>Username</span>
+          <input id="login-username" type="text" name="username" autocomplete="username" required placeholder="Local Unix username" />
+        </label>
+        <label class="login-field">
+          <span>Password</span>
+          <input id="login-password" type="password" name="password" autocomplete="current-password" required placeholder="Local account password" />
+        </label>
+        <div id="login-error" class="login-error hidden"></div>
+        <button id="login-submit" type="submit" class="tb-btn primary login-submit">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- File Explorer Right-Click Context Menu -->
+  <div id="file-context-menu" class="context-menu hidden" role="menu"></div>
+
+  <!-- Command Palette (Ctrl+Shift+P / Ctrl+P) -->
+  <div id="cmd-palette-overlay" class="cmd-palette-overlay hidden" role="dialog" aria-modal="true">
+    <div class="cmd-palette-card">
+      <div class="cmd-palette-input-wrap">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input id="cmd-palette-input" class="cmd-palette-input" type="text" placeholder="Type a command or filename..." autocomplete="off" />
+        <span class="cmd-palette-esc">ESC</span>
+      </div>
+      <div id="cmd-palette-list" class="cmd-palette-list"></div>
+    </div>
+  </div>
+
+  <!-- Find in Files Modal (Ctrl+Shift+F) -->
+  <div id="grep-modal-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide-modal-card">
+      <div class="modal-header">
+        <h3>Find in Files</h3>
+        <button id="grep-modal-close" class="icon-btn sm">&times;</button>
+      </div>
+      <div class="modal-body grep-modal-body">
+        <div class="grep-controls">
+          <input id="grep-input" class="modal-input" type="text" placeholder="Search across workspace scripts, notebooks, UIs, Markdown..." autocomplete="off" />
+          <input id="grep-ext" class="modal-input grep-ext-input" type="text" placeholder="ext (e.g. mini)" autocomplete="off" />
+          <label class="tb-check-label"><input id="grep-case" type="checkbox" /><span>Aa</span></label>
+          <button id="grep-run-btn" class="tb-btn primary">Search</button>
+        </div>
+        <div id="grep-status" class="tb-meta" style="margin:6px 0"></div>
+        <div id="grep-results" class="grep-results">
+          <div class="log-empty">Enter a search term to search workspace files and notebook cells.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Background Jobs, Services & Active Sessions Manager Modal -->
+  <div id="jobs-modal-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide-modal-card">
+      <div class="modal-header">
+        <div class="jobs-modal-head-left">
+          <h3>Jobs, Services &amp; Sessions</h3>
+          <div class="tb-segmented" role="tablist">
+            <button id="jobs-tab-bg" type="button" class="tb-seg-btn active" data-jobs-tab="bg">Jobs (<span id="jobs-tab-bg-count">0</span>)</button>
+            <button id="jobs-tab-services" type="button" class="tb-seg-btn" data-jobs-tab="services">Services (<span id="jobs-tab-svc-count">0</span>)</button>
+            <button id="jobs-tab-sessions" type="button" class="tb-seg-btn" data-jobs-tab="sessions">Sessions (<span id="jobs-tab-sess-count">0</span>)</button>
+          </div>
+        </div>
+        <div class="toolbar-group">
+          <button id="jobs-refresh-btn" type="button" class="tb-btn" style="height:26px;font-size:12px">Refresh</button>
+          <button id="jobs-clear-btn" type="button" class="tb-btn" style="height:26px;font-size:12px">Clear Finished</button>
+          <button id="jobs-modal-close" type="button" class="icon-btn sm">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body manager-modal-body">
+        <div id="jobs-pane-bg" class="jobs-pane">
+          <form id="job-launch-form" class="manager-form">
+            <input id="job-script" class="modal-input" type="text" placeholder="Script path (e.g. scripts/greet.mini)" required />
+            <input id="job-name" class="modal-input" type="text" placeholder="Optional job name" />
+            <input id="job-params" class="modal-input" type="text" placeholder='Optional JSON params (e.g. {"name":"Ada"})' />
+            <button type="submit" class="tb-btn primary">Launch Job</button>
+          </form>
+          <div id="jobs-list" class="manager-list"></div>
+        </div>
+        <div id="jobs-pane-services" class="jobs-pane hidden">
+          <form id="service-launch-form" class="manager-form">
+            <input id="svc-name" class="modal-input" type="text" placeholder="Service name (e.g. counter)" />
+            <input id="svc-script" class="modal-input" type="text" placeholder="Script path (e.g. services/counter.mini)" required />
+            <input id="svc-params" class="modal-input" type="text" placeholder='Optional JSON params (e.g. {"initial":0})' />
+            <button type="submit" class="tb-btn primary">Start Service</button>
+          </form>
+          <div id="services-list" class="manager-list"></div>
+          <div class="bus-inspector">
+            <div class="bus-inspector-head">
+              <div class="bus-inspector-title">
+                <strong>Live Service Bus Inspector</strong>
+                <span id="bus-live-badge" class="status-pill ok">Live</span>
+              </div>
+              <div class="bus-inspector-filters">
+                <input id="bus-filter-service" class="modal-input bus-filter-input" type="text" placeholder="Filter service..." autocomplete="off" />
+                <input id="bus-filter-topic" class="modal-input bus-filter-input" type="text" placeholder="Filter topic..." autocomplete="off" />
+                <button id="bus-toggle-stream" type="button" class="tb-btn" style="height:26px;font-size:11.5px">Pause</button>
+                <button id="bus-clear-btn" type="button" class="tb-btn" style="height:26px;font-size:11.5px">Clear</button>
+              </div>
+            </div>
+            <form id="bus-test-form" class="bus-test-form">
+              <select id="bus-test-mode" class="tb-lang-select" style="height:28px">
+                <option value="send">Send</option>
+                <option value="call">Call (RPC)</option>
+                <option value="broadcast">Broadcast</option>
+              </select>
+              <input id="bus-test-service" class="modal-input" type="text" placeholder="Service name" required />
+              <input id="bus-test-topic" class="modal-input" type="text" placeholder="Topic (e.g. ping)" required />
+              <input id="bus-test-data" class="modal-input" type="text" placeholder='Data JSON (e.g. {"x":1})' />
+              <button type="submit" class="tb-btn primary" style="height:28px;font-size:11.5px">Dispatch</button>
+            </form>
+            <pre id="bus-test-result" class="bus-test-result hidden"></pre>
+            <div id="bus-events-list" class="bus-events-list">
+              <div class="log-empty">No bus events recorded yet.</div>
+            </div>
+          </div>
+        </div>
+        <div id="jobs-pane-sessions" class="jobs-pane hidden">
+          <div id="sessions-list" class="manager-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Schedules & Webhooks Manager Modal -->
+  <div id="schedules-modal-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide-modal-card">
+      <div class="modal-header">
+        <h3>Scheduled Jobs &amp; Webhooks</h3>
+        <button id="schedules-modal-close" class="icon-btn sm">&times;</button>
+      </div>
+      <div class="modal-body manager-modal-body">
+        <form id="schedule-create-form" class="manager-form">
+          <input id="sched-name" class="modal-input" type="text" placeholder="Job name (e.g. Hourly Sync)" />
+          <input id="sched-script" class="modal-input" type="text" placeholder="Script path (e.g. scripts/greet.mini)" required />
+          <input id="sched-cron" class="modal-input" type="text" placeholder="Cron (e.g. */5 * * * *)" />
+          <input id="sched-interval" class="modal-input" type="number" min="5" placeholder="or Interval (sec)" />
+          <button type="submit" class="tb-btn primary">Add Schedule</button>
+        </form>
+        <div id="schedules-list" class="manager-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Encrypted Secrets Vault Modal -->
+  <div id="secrets-modal-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide-modal-card">
+      <div class="modal-header">
+        <h3>Encrypted Workspace Secrets Vault</h3>
+        <button id="secrets-modal-close" class="icon-btn sm">&times;</button>
+      </div>
+      <div class="modal-body manager-modal-body">
+        <p class="vault-hint">
+          Stored encrypted on disk (<code>.minilang-secrets.enc</code>) and injected into all kernels &amp; <code>/invoke</code> scripts.
+          Access in Minilang with <code>secret("KEY")</code> or <code>env::get("KEY")</code>, and in Rust with <code>secret("KEY")</code> or <code>std::env::var("KEY")</code>.
+        </p>
+        <form id="secret-create-form" class="manager-form">
+          <input id="secret-name" class="modal-input" type="text" placeholder="KEY_NAME (e.g. OPENAI_API_KEY)" required />
+          <input id="secret-value" class="modal-input" type="password" placeholder="Secret value" required />
+          <input id="secret-desc" class="modal-input" type="text" placeholder="Optional description" />
+          <button type="submit" class="tb-btn primary">Save Secret</button>
+        </form>
+        <div id="secrets-list" class="manager-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Deploy & Access Control Modal (Mounted Apps + Scoped API Keys) -->
+  <div id="deploy-modal-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide-modal-card">
+      <div class="modal-header">
+        <div class="jobs-modal-head-left">
+          <h3>Deploy &amp; Access</h3>
+          <div class="tb-segmented" role="tablist">
+            <button id="deploy-tab-apps" type="button" class="tb-seg-btn active" data-deploy-tab="apps">Apps &amp; Routes (<span id="deploy-tab-apps-count">0</span>)</button>
+            <button id="deploy-tab-keys" type="button" class="tb-seg-btn" data-deploy-tab="keys">API Keys (<span id="deploy-tab-keys-count">0</span>)</button>
+          </div>
+        </div>
+        <div class="toolbar-group">
+          <a href="/apps" target="_blank" rel="noopener" class="tb-btn" style="height:26px;font-size:12px;text-decoration:none">Public Catalog &nearr;</a>
+          <button id="deploy-modal-close" type="button" class="icon-btn sm">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body manager-modal-body">
+        <div id="deploy-pane-apps" class="jobs-pane">
+          <p class="vault-hint">
+            Publish <code>.ui</code> apps or <code>.mini</code>/<code>.rs</code> API endpoints at clean <code>/apps/&lt;slug&gt;</code> routes.
+            With <code>--require-login</code> enabled, <strong>Public</strong> apps stay open anonymously (only allowlisted scripts &amp; services can be called), while <strong>API Key</strong> apps require a scoped <code>X-API-Key</code>.
+          </p>
+          <form id="deploy-app-form" class="deploy-grid-form">
+            <input id="deploy-slug" class="modal-input" type="text" placeholder="Slug (e.g. greeter)" required />
+            <input id="deploy-name" class="modal-input" type="text" placeholder="Display name (e.g. Public Greeter)" />
+            <select id="deploy-kind" class="tb-lang-select" style="height:32px">
+              <option value="ui">UI App (.ui)</option>
+              <option value="api">API Endpoint (.mini / .rs)</option>
+            </select>
+            <select id="deploy-visibility" class="tb-lang-select" style="height:32px">
+              <option value="public">Public (No Login)</option>
+              <option value="api_key">Scoped API Key</option>
+              <option value="private">Private (PAM Login)</option>
+            </select>
+            <input id="deploy-target" class="modal-input" type="text" placeholder="Target file (e.g. uis/greeter.ui or scripts/greet.mini)" required />
+            <input id="deploy-desc" class="modal-input" type="text" placeholder="Short description (optional)" />
+            <input id="deploy-allowed-scripts" class="modal-input" type="text" placeholder="Allowed scripts CSV for UI exec() (e.g. scripts/greet.mini)" />
+            <input id="deploy-allowed-services" class="modal-input" type="text" placeholder="Allowed services CSV for UI (e.g. taskboard)" />
+            <input id="deploy-cors" class="modal-input" type="text" placeholder="CORS origins CSV (e.g. https://johnwesthoff.com or *)" />
+            <input id="deploy-rate-limit" class="modal-input" type="number" min="1" placeholder="Rate limit req/min (optional)" />
+            <div class="deploy-checks-row">
+              <label class="tb-check-label"><input id="deploy-hide-chrome" type="checkbox" checked /><span>Hide workbench header</span></label>
+              <label class="tb-check-label"><input id="deploy-allow-get" type="checkbox" /><span>Allow GET invoke (API)</span></label>
+              <div style="flex:1"></div>
+              <button id="deploy-app-cancel" type="button" class="tb-btn hidden">Cancel Edit</button>
+              <button id="deploy-app-submit" type="submit" class="tb-btn primary">Deploy App</button>
+            </div>
+          </form>
+          <div id="deploy-apps-list" class="manager-list"></div>
+        </div>
+
+        <div id="deploy-pane-keys" class="jobs-pane hidden">
+          <p class="vault-hint">
+            Scoped API keys (<code>mlk_…</code>) are stored as SHA-256 hashes only in <code>.minilang-deploy.json</code>.
+            Pass via <code>X-API-Key: mlk_…</code>, <code>Authorization: Bearer mlk_…</code>, or <code>?api_key=mlk_…</code>.
+          </p>
+          <form id="apikey-create-form" class="deploy-grid-form">
+            <input id="apikey-name" class="modal-input" type="text" placeholder="Key name (e.g. Blog Frontend)" required />
+            <input id="apikey-scopes" class="modal-input" type="text" placeholder="Scopes CSV (e.g. app:greeter, invoke:scripts/greet.mini)" required />
+            <input id="apikey-expires" class="modal-input" type="number" min="1" max="3650" placeholder="Expires in days (optional)" />
+            <button type="submit" class="tb-btn primary">Create API Key</button>
+            <div class="deploy-scope-presets">
+              <span class="tb-meta">Quick scopes:</span>
+              <button type="button" class="scope-chip" data-scope="app:*">app:*</button>
+              <button type="button" class="scope-chip" data-scope="invoke:*">invoke:*</button>
+              <button type="button" class="scope-chip" data-scope="ui:*">ui:*</button>
+              <button type="button" class="scope-chip" data-scope="service:*">service:*</button>
+              <button type="button" class="scope-chip" data-scope="files:read">files:read</button>
+              <button type="button" class="scope-chip" data-scope="admin">admin</button>
+            </div>
+          </form>
+          <div id="apikey-created-banner" class="deploy-key-reveal hidden">
+            <div class="deploy-key-reveal-head">
+              <strong>Copy your new API key now — it will not be shown again:</strong>
+              <button id="apikey-dismiss-btn" type="button" class="icon-btn sm">&times;</button>
+            </div>
+            <div class="deploy-key-reveal-row">
+              <code id="apikey-created-value"></code>
+              <button id="apikey-copy-btn" type="button" class="tb-btn primary">Copy Key</button>
+              <button id="apikey-copy-curl-btn" type="button" class="tb-btn">Copy curl</button>
+            </div>
+          </div>
+          <div id="apikeys-list" class="manager-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notebook Checkpoints & Diff Modal (Feature #9) -->
+  <div id="checkpoints-modal-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide-modal-card cp-modal-card">
+      <div class="modal-header">
+        <h3>Notebook Checkpoints &amp; History</h3>
+        <div class="toolbar-group">
+          <input id="cp-label-input" class="modal-input" type="text" placeholder="Snapshot label (optional)" style="width:200px;height:28px" />
+          <button id="cp-save-btn" type="button" class="tb-btn primary" style="height:28px">Save Checkpoint</button>
+          <button id="checkpoints-modal-close" type="button" class="icon-btn sm">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body cp-modal-body">
+        <div id="cp-list" class="cp-list">
+          <div class="log-empty">No checkpoints yet.</div>
+        </div>
+        <div class="cp-diff-pane">
+          <div class="cp-diff-head">
+            <span id="cp-diff-title" class="tb-meta">Select a checkpoint to inspect cell diff</span>
+            <button id="cp-restore-btn" type="button" class="tb-btn primary hidden" style="height:26px;font-size:12px">Restore This Checkpoint</button>
+          </div>
+          <div id="cp-diff-view" class="cp-diff-view">
+            <div class="log-empty">Select a checkpoint on the left to compare against your current notebook.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Permissions & Access Policy Modal -->
+  <div id="permissions-modal-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide-modal-card perm-modal-card">
+      <div class="modal-header">
+        <h3>Permissions &amp; Access Policy</h3>
+        <button id="permissions-modal-close" type="button" class="icon-btn sm">&times;</button>
+      </div>
+      <div class="modal-body manager-modal-body perm-modal-body">
+        <section class="perm-section">
+          <div class="perm-section-head">
+            <strong>Your Effective Identity</strong>
+            <span id="perm-me-summary" class="tb-meta">Loading...</span>
+          </div>
+          <div id="perm-me-caps" class="perm-caps-grid"></div>
+        </section>
+
+        <section class="perm-section">
+          <div class="perm-section-head">
+            <strong>Built-in Preset Roles</strong>
+            <span class="tb-meta">Mapped via Unix users, Unix groups, or --default-role</span>
+          </div>
+          <div id="perm-roles-table" class="perm-roles-grid"></div>
+        </section>
+
+        <div id="perm-admin-section" class="perm-admin-section hidden">
+          <section class="perm-section">
+            <div class="perm-section-head">
+              <strong>Permission Simulator</strong>
+              <span class="tb-meta">Test any user, groups, capability, path, or service against live policy</span>
+            </div>
+            <form id="perm-sim-form" class="perm-sim-grid">
+              <input id="perm-sim-user" class="modal-input" type="text" placeholder="Username (e.g. alice)" required />
+              <input id="perm-sim-groups" class="modal-input" type="text" placeholder="Groups (comma-separated, e.g. analysts,staff)" />
+              <select id="perm-sim-cap" class="tb-lang-select" style="height:30px"></select>
+              <input id="perm-sim-path" class="modal-input" type="text" placeholder="Optional path (e.g. production/app.mini)" />
+              <input id="perm-sim-service" class="modal-input" type="text" placeholder="Optional service name" />
+              <button type="submit" class="tb-btn primary" style="height:30px">Evaluate</button>
+            </form>
+            <div id="perm-sim-result" class="perm-sim-result hidden"></div>
+          </section>
+
+          <section class="perm-section">
+            <div class="perm-section-head">
+              <strong>Live Policy JSON</strong>
+              <span id="perm-policy-path" class="tb-meta"></span>
+            </div>
+            <textarea id="perm-policy-textarea" class="perm-policy-textarea" spellcheck="false"></textarea>
+            <div class="perm-policy-actions">
+              <span id="perm-policy-status" class="tb-meta"></span>
+              <div class="toolbar-group">
+                <button id="perm-reload-policy-btn" type="button" class="tb-btn">Reload</button>
+                <button id="perm-save-policy-btn" type="button" class="tb-btn primary">Save &amp; Apply Policy</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>window.__MLNB_WASM_DEMO__ = true;</script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
