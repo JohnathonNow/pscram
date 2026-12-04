@@ -4,6 +4,7 @@ mod auth;
 mod cluster;
 mod debug_worker;
 mod debugger;
+mod deploy;
 mod files;
 mod jobs;
 mod kernel_mgr;
@@ -94,6 +95,10 @@ struct Cli {
     /// Master encryption key for workspace secrets vault (or set MINILANG_SECRETS_KEY)
     #[arg(long)]
     secrets_key: Option<String>,
+
+    /// Optional deployed app slug to redirect unauthenticated GET / requests to (Workbench stays at /workbench)
+    #[arg(long)]
+    default_app: Option<String>,
 
     /// Path to JSON permissions/RBAC policy file (defaults to <root>/.mlnb-permissions.json if present)
     #[arg(long, value_name = "FILE")]
@@ -198,6 +203,13 @@ fn main() {
             root_canon.clone(),
             secrets.clone(),
         ));
+        let deploy_mgr = Arc::new(deploy::DeployManager::open(&root_canon));
+        let default_app = cli
+            .default_app
+            .clone()
+            .or_else(|| std::env::var("MINILANG_DEFAULT_APP").ok())
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
         let perm_engine = Arc::new(
             permissions::PermissionEngine::open(
                 &root_canon,
@@ -223,6 +235,8 @@ fn main() {
             jobs: job_mgr,
             services: service_mgr,
             debugger: debug_mgr,
+            deploy: deploy_mgr.clone(),
+            default_app: default_app.clone(),
             internal_token,
             web_dir: cli.web_dir,
         });
@@ -248,6 +262,19 @@ fn main() {
             );
         } else {
             println!("  Auth:      disabled (pass --require-login or --require-group <GROUP> to enable)");
+        }
+        let pub_apps = deploy_mgr.list_public_apps().len();
+        let total_apps = deploy_mgr.list_apps().len();
+        if total_apps > 0 || default_app.is_some() {
+            println!(
+                "  Deploy:    {} app(s) ({} public){}",
+                total_apps,
+                pub_apps,
+                default_app
+                    .as_deref()
+                    .map(|s| format!(" · default app: /apps/{}", s))
+                    .unwrap_or_default()
+            );
         }
         if perm_engine.is_enforced() {
             println!(

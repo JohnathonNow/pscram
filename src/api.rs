@@ -1,6 +1,10 @@
 use crate::agy::{AgyAssistRequest, AgyPromptRequest, AgyRunner};
 use crate::auth::{self, AuthManager, AuthenticatedUser};
 use crate::debugger::{DebugManager, StartDebugRequest};
+use crate::deploy::{
+    self, AccessAction, ApiKeyVerifyError, AppKind, CreateApiKeyRequest, CreateAppRequest,
+    DeployManager, DeployedApp, UpdateAppRequest,
+};
 use crate::files::FileStore;
 use crate::jobs::{JobManager, StartJobRequest};
 use crate::kernel_mgr::{InvokeExecError, KernelManager};
@@ -17,7 +21,7 @@ use crate::services::{
 use crate::tagged::TaggedValue;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -25,7 +29,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -72,6 +76,8 @@ pub struct AppState {
     pub jobs: Arc<JobManager>,
     pub services: Arc<ServiceManager>,
     pub debugger: Arc<DebugManager>,
+    pub deploy: Arc<DeployManager>,
+    pub default_app: Option<String>,
     pub internal_token: String,
     pub web_dir: Option<PathBuf>,
 }
@@ -79,10 +85,14 @@ pub struct AppState {
 pub fn build_router(state: Arc<AppState>) -> Router {
     let public_routes = Router::new()
         .route("/", get(serve_index))
+        .route("/workbench", get(serve_workbench))
         .route("/style.css", get(serve_css))
         .route("/js/*path", get(serve_js_module))
         .route("/app.js", get(serve_js))
         .route("/minijs_vm.js", get(serve_minijs_vm))
+        // Public catalog of enabled public apps
+        .route("/apps", get(api_public_apps_catalog))
+        .route("/apps/", get(api_public_apps_catalog))
         // Authentication & token lifecycle endpoints (always accessible)
         .route("/api/auth/status", get(api_auth_status))
         .route("/api/auth/login", post(api_auth_login))
@@ -92,6 +102,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/webhooks/:token", post(api_trigger_webhook));
 
     let protected_routes = Router::new()
+        .route(
+            "/apps/:slug",
+            get(api_app_get).post(api_app_post).options(api_app_options),
+        )
+        .route(
+            "/apps/:slug/",
+            get(api_app_get).post(api_app_post).options(api_app_options),
+        )
         .route("/ui/*script", get(serve_standalone_ui))
         .route("/api/auth/me", get(api_auth_me))
         .route("/api/auth/logout-all", post(api_auth_logout_all))
@@ -103,6 +121,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/permissions/check", post(api_permissions_check))
         .route("/api/info", get(api_info))
         .route("/api/languages", get(api_languages))
+        // Deploy & Access Control API (Mounted Apps & Scoped API Keys)
+        .route("/api/deploy/apps", get(api_deploy_list_apps).post(api_deploy_create_app))
+        .route(
+            "/api/deploy/apps/:slug",
+            get(api_deploy_get_app)
+                .put(api_deploy_update_app)
+                .delete(api_deploy_delete_app),
+        )
+        .route("/api/deploy/apps/:slug/toggle", post(api_deploy_toggle_app))
+        .route("/api/access/keys", get(api_access_list_keys).post(api_access_create_key))
+        .route("/api/access/keys/:id", delete(api_access_delete_key))
+        .route("/api/access/keys/:id/toggle", post(api_access_toggle_key))
         // File browser, upload, ZIP & grep API
         .route("/api/files", get(api_list_files))
         .route("/api/files/search", get(api_search_files))
@@ -131,7 +161,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/notebook/sql", post(api_notebook_sql))
         // Custom script invocation API
         .route("/invoke", post(api_invoke_root))
-        .route("/invoke/*script", post(api_invoke_path))
+        .route(
+            "/invoke/*script",
+            post(api_invoke_path).options(api_invoke_options),
+        )
         .route("/api/scripts", get(api_list_scripts))
         .route("/api/uis", get(api_list_uis))
         // Kernel / REPL API
@@ -193,6 +226,80 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
 
     public_routes.merge(protected_routes).with_state(state)
+}
+
+fn classify_access_action(st: &AppState, method: &Method, path: &str) -> AccessAction {
+    if method == Method::GET && (path == "/apps" || path == "/apps/") {
+        return AccessAction::PublicCatalog;
+    }
+    if let Some(rest) = path.strip_prefix("/apps/") {
+        let slug = rest.trim_matches('/');
+        if !slug.is_empty() && !slug.contains('/') {
+            return AccessAction::AppRoute {
+                slug: slug.to_lowercase(),
+            };
+        }
+    }
+    if method == Method::GET {
+        if let Some(rest) = path.strip_prefix("/ui/") {
+            let rel_path = resolve_ui_file(&st.files, rest)
+                .map(|(rel, _)| rel)
+                .unwrap_or_else(|_| rest.trim_start_matches('/').to_string());
+            return AccessAction::UiFile { rel_path };
+        }
+    }
+    if path == "/invoke" {
+        return AccessAction::InvokeRoot;
+    }
+    if let Some(rest) = path.strip_prefix("/invoke/") {
+        let rel_path = resolve_invocable_script(&st.files, &st.languages, rest)
+            .map(|(rel, _, _)| rel)
+            .unwrap_or_else(|_| rest.trim_start_matches('/').to_string());
+        return AccessAction::InvokeScript { rel_path };
+    }
+    if let Some(rest) = path.strip_prefix("/api/services/") {
+        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if !parts.is_empty() && parts[0] != "bus" {
+            let svc_name = parts[0].to_string();
+            let allowed_client_op = (parts.len() == 1 && method == Method::GET)
+                || (parts.len() == 2 && parts[1] == "events" && method == Method::GET)
+                || (parts.len() == 2
+                    && (parts[1] == "send" || parts[1] == "call")
+                    && method == Method::POST);
+            if allowed_client_op {
+                return AccessAction::ServiceClient {
+                    service_name: svc_name,
+                };
+            }
+        }
+    }
+    if method == Method::GET
+        && matches!(
+            path,
+            "/api/files" | "/api/files/search" | "/api/file" | "/api/file/raw"
+        )
+    {
+        return AccessAction::FilesRead;
+    }
+    AccessAction::WorkbenchAdmin
+}
+
+fn attach_cors_if_configured(
+    st: &AppState,
+    action: &AccessAction,
+    req_origin: Option<&str>,
+    resp: &mut Response,
+) {
+    let allow = match action {
+        AccessAction::AppRoute { slug } => st.deploy.cors_origin_for_app(slug, req_origin),
+        AccessAction::InvokeScript { rel_path } => {
+            st.deploy.cors_origin_for_script(rel_path, req_origin)
+        }
+        _ => None,
+    };
+    if let Some(origin) = allow {
+        deploy::apply_cors_headers(resp.headers_mut(), &origin);
+    }
 }
 
 fn forbidden_cap_response(cap: Cap, reason: String) -> Response {
@@ -281,8 +388,14 @@ fn authorize_route(
         return Ok(());
     }
 
-    // Permissions admin endpoints
-    if path == "/api/permissions/policy" || path == "/api/permissions/check" {
+    // Permissions, Deploy & Scoped API Keys admin endpoints
+    if path == "/api/permissions/policy"
+        || path == "/api/permissions/check"
+        || path == "/api/deploy/apps"
+        || path.starts_with("/api/deploy/apps/")
+        || path == "/api/access/keys"
+        || path.starts_with("/api/access/keys/")
+    {
         return perms
             .authorize(principal, Cap::AdminPolicy, None, None)
             .map_err(|r| forbidden_cap_response(Cap::AdminPolicy, r));
@@ -485,6 +598,13 @@ async fn auth_middleware<B>(
     mut req: Request<B>,
     next: Next<B>,
 ) -> Response {
+    // Allow CORS preflight requests on /apps/* and /invoke/* to reach the OPTIONS handlers
+    if req.method() == Method::OPTIONS
+        && (req.uri().path().starts_with("/apps/") || req.uri().path().starts_with("/invoke/"))
+    {
+        return next.run(req).await;
+    }
+
     // 1. Internal loopback calls from server-spawned kernels (e.g. Minilang `jobs`, `service`, `agy`)
     if let Some(tok) = req
         .headers()
@@ -505,7 +625,66 @@ async fn auth_middleware<B>(
         }
     }
 
-    // 2. Check for Bearer/cookie/query JWT (supported both when --require-login is on
+    let action = classify_access_action(&st, req.method(), req.uri().path());
+    let req_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    // 2. Check Scoped API Key (X-API-Key, Authorization: Bearer mlk_..., or ?api_key=...)
+    if st.auth.is_enabled() || st.permissions.is_enforced() {
+        if let Some(raw_key) = deploy::extract_api_key(req.headers(), req.uri().query()) {
+            match st.deploy.verify_api_key(&raw_key) {
+                Ok(auth_key) => {
+                    if st.deploy.api_key_allows(&auth_key, &action) {
+                        req.extensions_mut().insert(auth_key);
+                        req.extensions_mut().insert(Principal::Internal);
+                        return next.run(req).await;
+                    }
+                    let mut resp = (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error": "API key does not grant scope for this resource.",
+                            "code": "insufficient_scope",
+                            "auth_required": false,
+                        })),
+                    )
+                        .into_response();
+                    attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
+                    return resp;
+                }
+                Err(verify_err) => {
+                    // If an explicit invalid/revoked/expired API key was presented, reject it
+                    // (even on public routes so misconfigured keys fail loudly).
+                    let (code, msg) = match verify_err {
+                        ApiKeyVerifyError::Revoked => {
+                            ("api_key_revoked", "API key has been disabled or revoked.")
+                        }
+                        ApiKeyVerifyError::Expired => ("api_key_expired", "API key has expired."),
+                        ApiKeyVerifyError::Invalid => ("invalid_api_key", "Invalid API key."),
+                    };
+                    let mut resp = (
+                        StatusCode::UNAUTHORIZED,
+                        [(
+                            header::WWW_AUTHENTICATE,
+                            "Bearer realm=\"minilang-notebook\"",
+                        )],
+                        Json(json!({
+                            "error": msg,
+                            "code": code,
+                            "auth_required": true,
+                        })),
+                    )
+                        .into_response();
+                    attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
+                    return resp;
+                }
+            }
+        }
+    }
+
+    // 3. Check PAM Bearer JWT / Cookie (supported both when --require-login is on
     //    and optionally when policy enforcement is active without PAM login)
     let token = auth::extract_access_token(req.headers(), req.uri().query());
     let principal = if !st.auth.is_enabled() {
@@ -520,7 +699,8 @@ async fn auth_middleware<B>(
         let auth_res = match token {
             Some(t) => st.auth.verify_access_token(&t),
             None => Err(auth::AuthError::Unauthorized(
-                "Authentication required. Sign in via POST /api/auth/login.".to_string(),
+                "Authentication required. Sign in via POST /api/auth/login or pass X-API-Key."
+                    .to_string(),
             )),
         };
         match auth_res {
@@ -529,6 +709,13 @@ async fn auth_middleware<B>(
                 Principal::User(user)
             }
             Err(err) => {
+                // 4. Per-route Public Access Policy (allows anonymous access to explicitly published
+                //    public apps, UIs, scripts, and allowlisted services — even if a stale cookie exists).
+                if st.deploy.is_action_public(&action) {
+                    req.extensions_mut().insert(Principal::Internal);
+                    return next.run(req).await;
+                }
+
                 let path = req.uri().path();
                 let wants_html = req
                     .headers()
@@ -536,7 +723,7 @@ async fn auth_middleware<B>(
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.contains("text/html"))
                     .unwrap_or(false);
-                if path.starts_with("/ui/") && wants_html {
+                if (path.starts_with("/ui/") || path.starts_with("/apps/")) && wants_html {
                     let target = req
                         .uri()
                         .path_and_query()
@@ -554,7 +741,7 @@ async fn auth_middleware<B>(
                     return Redirect::temporary(&format!("/?next={}", encoded)).into_response();
                 }
 
-                return (
+                let mut resp = (
                     err.status_code(),
                     [(
                         header::WWW_AUTHENTICATE,
@@ -567,24 +754,30 @@ async fn auth_middleware<B>(
                     })),
                 )
                     .into_response();
+                attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
+                return resp;
             }
         }
     };
 
-    // 3. Enforce route-level capability policy
-    if let Err(resp) = authorize_route(
+    // Explicitly published public apps/UIs/scripts/services bypass RBAC role restrictions
+    if st.deploy.is_action_public(&action) {
+        req.extensions_mut().insert(Principal::Internal);
+        return next.run(req).await;
+    }
+
+    // 5. Enforce route-level capability policy
+    if let Err(mut resp) = authorize_route(
         &st.permissions,
         &principal,
         req.method(),
         req.uri().path(),
         req.uri().query(),
     ) {
+        attach_cors_if_configured(&st, &action, req_origin.as_deref(), &mut resp);
         return resp;
     }
 
-    if let Principal::User(ref user) = principal {
-        req.extensions_mut().insert(user.clone());
-    }
     req.extensions_mut().insert(principal);
     next.run(req).await
 }
@@ -598,13 +791,31 @@ fn load_asset(web_dir: &Option<PathBuf>, filename: &str, fallback: &'static str)
     fallback.to_string()
 }
 
-async fn serve_index(State(st): State<Arc<AppState>>) -> Response {
+async fn serve_workbench(State(st): State<Arc<AppState>>) -> Response {
     let body = load_asset(&st.web_dir, "index.html", EMBED_INDEX_HTML);
     (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         body,
     )
         .into_response()
+}
+
+async fn serve_index(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(ref slug) = st.default_app {
+        let force_wb = q.get("workbench").map(|v| v == "1" || v == "true").unwrap_or(false)
+            || q.contains_key("next");
+        let already_authed = auth::extract_access_token(&headers, None)
+            .and_then(|t| st.auth.verify_access_token(&t).ok())
+            .is_some();
+        if !force_wb && !already_authed {
+            return Redirect::temporary(&format!("/apps/{}", slug)).into_response();
+        }
+    }
+    serve_workbench(State(st)).await
 }
 
 async fn serve_css(State(st): State<Arc<AppState>>) -> Response {
@@ -728,18 +939,20 @@ fn resolve_ui_file(files: &FileStore, requested: &str) -> Result<(String, PathBu
     ))
 }
 
-async fn serve_standalone_ui(
-    State(st): State<Arc<AppState>>,
-    principal: Extension<Principal>,
-    Path(script): Path<String>,
+async fn render_standalone_ui(
+    st: &Arc<AppState>,
+    principal: &Principal,
+    target_script: &str,
+    deployed_app: Option<&DeployedApp>,
+    api_key_for_page: Option<String>,
 ) -> Response {
-    let (rel_path, abs_path) = match resolve_ui_file(&st.files, &script) {
+    let (rel_path, abs_path) = match resolve_ui_file(&st.files, target_script) {
         Ok(pair) => pair,
         Err((status, msg)) => {
             return (status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], msg).into_response();
         }
     };
-    if let Err(resp) = check_path_cap(&st, &principal.0, Cap::UiView, &rel_path) {
+    if let Err(resp) = check_path_cap(st, principal, Cap::UiView, &rel_path) {
         return resp;
     }
     let code = match std::fs::read_to_string(&abs_path) {
@@ -759,15 +972,54 @@ async fn serve_standalone_ui(
             Ok(v) if v.get("format").and_then(|f| f.as_str()) == Some("minilang-ui") => {
                 (vec![code], None)
             }
-            _ => compile_ui_source(&st, &rel_path, &abs_path, code).await,
+            _ => compile_ui_source(st, &rel_path, &abs_path, code).await,
         }
     } else {
-        compile_ui_source(&st, &rel_path, &abs_path, code).await
+        compile_ui_source(st, &rel_path, &abs_path, code).await
     };
 
     let bundles_json = serde_json::to_string(&bundles).unwrap_or_else(|_| "[]".to_string());
     let err_json = serde_json::to_string(&err_html).unwrap_or_else(|_| "null".to_string());
-    let title_esc = rel_path.replace('<', "&lt;").replace('>', "&gt;");
+
+    let display_title = deployed_app
+        .map(|a| a.name.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(rel_path.as_str());
+    let title_esc = display_title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let hide_chrome = deployed_app.map(|a| a.hide_workbench_chrome).unwrap_or(false);
+    let page_title = if deployed_app.is_some() {
+        title_esc.clone()
+    } else {
+        format!("{} — Minilang UI", title_esc)
+    };
+    let header_html = if hide_chrome {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="standalone-header">
+      <div class="brand"><span class="brand-logo">λ</span><span>{title}</span></div>
+      <a href="/">&larr; Back to Minilang Notebook</a>
+    </div>"#,
+            title = title_esc
+        )
+    };
+    let app_ctx_json = match deployed_app {
+        Some(app) => serde_json::to_string(&json!({
+            "slug": app.slug,
+            "name": app.name,
+            "visibility": app.visibility,
+            "apiKey": api_key_for_page,
+        }))
+        .unwrap_or_else(|_| "null".to_string()),
+        None => serde_json::to_string(&json!({
+            "slug": serde_json::Value::Null,
+            "apiKey": api_key_for_page,
+        }))
+        .unwrap_or_else(|_| "null".to_string()),
+    };
 
     let html = format!(
         r#"<!DOCTYPE html>
@@ -775,7 +1027,7 @@ async fn serve_standalone_ui(
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>{title} — Minilang UI</title>
+  <title>{page_title}</title>
   <link rel="stylesheet" href="/style.css"/>
   <style>
     body {{ overflow: auto; padding: 28px; background: var(--bg-app); }}
@@ -786,12 +1038,10 @@ async fn serve_standalone_ui(
 </head>
 <body>
   <div class="standalone-wrap">
-    <div class="standalone-header">
-      <div class="brand"><span class="brand-logo">λ</span><span>{title}</span></div>
-      <a href="/">&larr; Back to Minilang Notebook</a>
-    </div>
+    {header_html}
     <div id="ui-mount"></div>
   </div>
+  <script>window.__PSCRAM_APP__ = {app_ctx};</script>
   <script type="module">
     import {{ MinijsUI }} from "/js/minijs/index.js";
     const bundles = {bundles};
@@ -813,11 +1063,23 @@ async fn serve_standalone_ui(
   </script>
 </body>
 </html>"#,
-        title = title_esc,
+        page_title = page_title,
+        header_html = header_html,
+        app_ctx = app_ctx_json,
         bundles = bundles_json,
         err = err_json
     );
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
+}
+
+async fn serve_standalone_ui(
+    State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
+    Path(script): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let api_key = q.get("api_key").cloned().filter(|s| !s.is_empty());
+    render_standalone_ui(&st, &principal.0, &script, None, api_key).await
 }
 
 async fn compile_ui_source(
@@ -880,6 +1142,8 @@ async fn api_info(State(st): State<Arc<AppState>>) -> Response {
         "agy": st.agy.status(),
         "root_name": root_name,
         "root_path": st.files.root().display().to_string(),
+        "default_app": st.default_app,
+        "public_apps_count": st.deploy.list_public_apps().len(),
     }))
     .into_response()
 }
@@ -1988,8 +2252,17 @@ async fn api_invoke_path(
     State(st): State<Arc<AppState>>,
     principal: Extension<Principal>,
     Path(script): Path<String>,
+    headers: HeaderMap,
     raw_body: String,
 ) -> Response {
+    let req_origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let resolved_rel = resolve_invocable_script(&st.files, &st.languages, &script)
+        .map(|(rel, _, _)| rel)
+        .unwrap_or_else(|_| script.trim_start_matches('/').to_string());
+
     let body = if raw_body.trim().is_empty() {
         InvokeRequestBody {
             script: None,
@@ -2002,14 +2275,54 @@ async fn api_invoke_path(
         match serde_json::from_str::<InvokeRequestBody>(&raw_body) {
             Ok(b) => b,
             Err(e) => {
-                return api_err(
+                let mut resp = api_err(
                     StatusCode::BAD_REQUEST,
                     format!("Invalid tagged JSON request: {}", e),
                 );
+                if let Some(allow) = st
+                    .deploy
+                    .cors_origin_for_script(&resolved_rel, req_origin.as_deref())
+                {
+                    deploy::apply_cors_headers(resp.headers_mut(), &allow);
+                }
+                return resp;
             }
         }
     };
-    execute_invoke(st, &principal.0, script, body.params, body.args, body.function, body.timeout_ms).await
+    let mut resp = execute_invoke(
+        st.clone(),
+        &principal.0,
+        script,
+        body.params,
+        body.args,
+        body.function,
+        body.timeout_ms,
+    )
+    .await;
+    if let Some(allow) = st
+        .deploy
+        .cors_origin_for_script(&resolved_rel, req_origin.as_deref())
+    {
+        deploy::apply_cors_headers(resp.headers_mut(), &allow);
+    }
+    resp
+}
+
+async fn api_invoke_options(
+    State(st): State<Arc<AppState>>,
+    Path(script): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let req_origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let resolved_rel = resolve_invocable_script(&st.files, &st.languages, &script)
+        .map(|(rel, _, _)| rel)
+        .unwrap_or_else(|_| script.trim_start_matches('/').to_string());
+    if let Some(allow) = st.deploy.cors_origin_for_script(&resolved_rel, req_origin) {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        deploy::apply_cors_headers(resp.headers_mut(), &allow);
+        return resp;
+    }
+    StatusCode::FORBIDDEN.into_response()
 }
 
 async fn api_list_scripts(
@@ -3601,4 +3914,636 @@ async fn api_delete_checkpoint(
     let p = dir.join(format!("{}.json", id));
     let removed = std::fs::remove_file(&p).is_ok();
     Json(json!({ "ok": true, "removed": removed })).into_response()
+}
+
+// ============================================================================
+// Mounted Apps (`/apps`, `/apps/:slug`) & Deploy / Scoped API Key Management
+// ============================================================================
+
+fn escape_html_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+async fn api_public_apps_catalog(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let apps = st.deploy.list_public_apps();
+    let wants_html = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.contains("text/html"))
+        .unwrap_or(false);
+
+    if !wants_html {
+        return Json(json!({ "ok": true, "apps": apps })).into_response();
+    }
+
+    let cards = if apps.is_empty() {
+        r#"<div class="mlui-panel" style="text-align:center;padding:32px;color:var(--text-muted)">
+          No public apps published yet. Open the Workbench &rarr; <strong>Deploy</strong> to publish a UI app or API endpoint.
+        </div>"#
+            .to_string()
+    } else {
+        apps.iter()
+            .map(|a| {
+                let badge = match a.kind {
+                    AppKind::Ui => r#"<span class="mlui-badge mlui-badge-info">UI App</span>"#,
+                    AppKind::Api => r#"<span class="mlui-badge mlui-badge-success">API</span>"#,
+                };
+                let desc = if a.description.is_empty() {
+                    format!("Mounted at <code>/apps/{}</code>", escape_html_text(&a.slug))
+                } else {
+                    escape_html_text(&a.description)
+                };
+                let action_html = match a.kind {
+                    AppKind::Ui => format!(
+                        r#"<a class="tb-btn primary" style="text-decoration:none" href="/apps/{slug}">Open App &rarr;</a>"#,
+                        slug = escape_html_text(&a.slug)
+                    ),
+                    AppKind::Api => {
+                        let method = if a.allow_get_invoke { "GET / POST" } else { "POST" };
+                        format!(
+                            r#"<code style="font-size:12px">{method} /apps/{slug}</code>"#,
+                            method = method,
+                            slug = escape_html_text(&a.slug)
+                        )
+                    }
+                };
+                format!(
+                    r#"<div class="mlui-card" style="padding:16px;display:flex;align-items:center;justify-content:space-between;gap:14px">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+              <strong style="font-size:15px">{name}</strong>
+              {badge}
+            </div>
+            <div style="color:var(--text-muted);font-size:13px">{desc}</div>
+          </div>
+          <div>{action}</div>
+        </div>"#,
+                    name = escape_html_text(&a.name),
+                    badge = badge,
+                    desc = desc,
+                    action = action_html
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Published Apps — pSCRAM</title>
+  <link rel="stylesheet" href="/style.css"/>
+  <style>
+    body {{ overflow: auto; padding: 32px 24px; background: var(--bg-app); }}
+    .apps-wrap {{ max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }}
+    .apps-head {{ display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: 14px; }}
+    .apps-head a {{ color: var(--accent); text-decoration: none; font-size: 13px; }}
+  </style>
+</head>
+<body>
+  <div class="apps-wrap">
+    <div class="apps-head">
+      <div class="brand"><span class="brand-logo">λ</span><span>pSCRAM Published Apps</span></div>
+      <a href="/workbench">Workbench &rarr;</a>
+    </div>
+    {cards}
+  </div>
+</body>
+</html>"#,
+        cards = cards
+    );
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
+}
+
+fn parse_query_param_value(raw: &str) -> TaggedValue {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        return TaggedValue::Boolean(true);
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return TaggedValue::Boolean(false);
+    }
+    if trimmed.eq_ignore_ascii_case("null") || trimmed.eq_ignore_ascii_case("nil") {
+        return TaggedValue::Nil;
+    }
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return TaggedValue::Integer(i);
+    }
+    if let Ok(f) = trimmed.parse::<f64>() {
+        if f.is_finite() {
+            return TaggedValue::Real(f);
+        }
+    }
+    TaggedValue::String(raw.to_string())
+}
+
+fn parse_flexible_app_post_body(
+    raw_body: &str,
+    default_function: Option<&str>,
+) -> Result<(BTreeMap<String, TaggedValue>, Vec<TaggedValue>, Option<String>, Option<u64>), String> {
+    if raw_body.trim().is_empty() {
+        return Ok((
+            BTreeMap::new(),
+            Vec::new(),
+            default_function.map(|s| s.to_string()),
+            None,
+        ));
+    }
+    let val: serde_json::Value = serde_json::from_str(raw_body)
+        .map_err(|e| format!("Invalid JSON request body: {}", e))?;
+    let Some(obj) = val.as_object() else {
+        return Err("Request body must be a JSON object".to_string());
+    };
+
+    // Detect envelope form ({ params?, args?, function?, timeout_ms? }) vs direct plain params object
+    let is_envelope = !obj.is_empty()
+        && obj
+            .keys()
+            .all(|k| matches!(k.as_str(), "params" | "args" | "function" | "timeout_ms"))
+        && (obj.contains_key("params")
+            || obj.contains_key("args")
+            || obj.contains_key("function")
+            || obj.contains_key("timeout_ms"));
+
+    if is_envelope {
+        let mut params = BTreeMap::new();
+        if let Some(p_val) = obj.get("params") {
+            let Some(p_obj) = p_val.as_object() else {
+                return Err("'params' must be a JSON object".to_string());
+            };
+            for (k, v) in p_obj {
+                params.insert(k.clone(), TaggedValue::from_json_auto(v));
+            }
+        }
+        let mut args = Vec::new();
+        if let Some(a_val) = obj.get("args") {
+            let Some(a_arr) = a_val.as_array() else {
+                return Err("'args' must be a JSON array".to_string());
+            };
+            for item in a_arr {
+                args.push(TaggedValue::from_json_auto(item));
+            }
+        }
+        let function = obj
+            .get("function")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| default_function.map(|s| s.to_string()));
+        let timeout_ms = obj.get("timeout_ms").and_then(|v| v.as_u64());
+        return Ok((params, args, function, timeout_ms));
+    }
+
+    let mut params = BTreeMap::new();
+    for (k, v) in obj {
+        params.insert(k.clone(), TaggedValue::from_json_auto(v));
+    }
+    Ok((
+        params,
+        Vec::new(),
+        default_function.map(|s| s.to_string()),
+        None,
+    ))
+}
+
+async fn execute_app_api_invoke(
+    st: &Arc<AppState>,
+    principal: &Principal,
+    app: &DeployedApp,
+    params: BTreeMap<String, TaggedValue>,
+    args: Vec<TaggedValue>,
+    function: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Response {
+    let (rel_path, abs_path, language_id) =
+        match resolve_invocable_script(&st.files, &st.languages, &app.target) {
+            Ok(t) => t,
+            Err((status, msg)) => return api_err(status, msg),
+        };
+    if let Err(resp) = check_path_cap(st, principal, Cap::InvokeCall, &rel_path) {
+        return resp;
+    }
+    let code = match std::fs::read_to_string(&abs_path) {
+        Ok(c) => c,
+        Err(e) => {
+            return api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to read script: {}", e),
+            );
+        }
+    };
+    let cwd = abs_path
+        .parent()
+        .unwrap_or_else(|| st.files.root())
+        .to_path_buf();
+    let timeout = timeout_ms.unwrap_or(30_000).clamp(100, 120_000);
+
+    match st
+        .kernels
+        .invoke_script(
+            &language_id,
+            code,
+            rel_path.clone(),
+            cwd,
+            params,
+            args,
+            function,
+            timeout,
+        )
+        .await
+    {
+        Ok(KernelResponse::InvokeResult {
+            result,
+            type_name,
+            repr,
+            stdout,
+            displays,
+            error,
+            duration_ms,
+        }) => {
+            let status = if error.is_some() {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::OK
+            };
+            let plain_data = serde_json::from_value::<TaggedValue>(result.clone())
+                .map(|tv| tv.to_plain_json())
+                .unwrap_or_else(|_| result.clone());
+            (
+                status,
+                Json(json!({
+                    "ok": error.is_none(),
+                    "app": app.slug,
+                    "script": rel_path,
+                    "language": language_id,
+                    "data": plain_data,
+                    "result": result,
+                    "type_name": type_name,
+                    "repr": repr,
+                    "stdout": stdout,
+                    "displays": displays,
+                    "error": error,
+                    "duration_ms": duration_ms,
+                })),
+            )
+                .into_response()
+        }
+        Ok(KernelResponse::Err { message }) => api_err(StatusCode::BAD_REQUEST, message),
+        Ok(_) => api_err(StatusCode::INTERNAL_SERVER_ERROR, "Unexpected kernel response"),
+        Err(InvokeExecError::Timeout(ms)) => api_err(
+            StatusCode::REQUEST_TIMEOUT,
+            format!("App '{}' timed out after {} ms", app.slug, ms),
+        ),
+        Err(InvokeExecError::Internal(msg)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, msg),
+    }
+}
+
+fn rate_limited_response(retry_after: u64) -> Response {
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "error": "Rate limit exceeded for this app endpoint. Try again shortly.",
+            "code": "rate_limited",
+            "retry_after_secs": retry_after,
+        })),
+    )
+        .into_response();
+    if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, v);
+    }
+    resp
+}
+
+async fn api_app_options(
+    State(st): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let req_origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if let Some(allow) = st.deploy.cors_origin_for_app(&slug, req_origin) {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        deploy::apply_cors_headers(resp.headers_mut(), &allow);
+        return resp;
+    }
+    StatusCode::FORBIDDEN.into_response()
+}
+
+async fn api_app_get(
+    State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let req_origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let Some(app) = st.deploy.get_app(&slug) else {
+        return api_err(StatusCode::NOT_FOUND, format!("App '{}' not found", slug));
+    };
+    if !app.enabled {
+        return api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("App '{}' is currently paused", app.slug),
+        );
+    }
+    let client_ip = deploy::extract_client_ip(&headers);
+    if let Err(retry_after) = st
+        .deploy
+        .check_rate_limit(&app.slug, &client_ip, app.rate_limit_per_min)
+    {
+        let mut resp = rate_limited_response(retry_after);
+        if let Some(allow) = st
+            .deploy
+            .cors_origin_for_app(&app.slug, req_origin.as_deref())
+        {
+            deploy::apply_cors_headers(resp.headers_mut(), &allow);
+        }
+        return resp;
+    }
+
+    st.deploy.record_app_hit(&app.slug);
+
+    let mut resp = match app.kind {
+        AppKind::Ui => {
+            let api_key = q.get("api_key").cloned().filter(|s| !s.is_empty());
+            render_standalone_ui(&st, &principal.0, &app.target, Some(&app), api_key).await
+        }
+        AppKind::Api => {
+            if !app.allow_get_invoke {
+                api_err(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    format!(
+                        "App '{}' only accepts POST requests (enable allow_get_invoke to allow GET)",
+                        app.slug
+                    ),
+                )
+            } else {
+                let mut params = BTreeMap::new();
+                let mut function = app.function.clone();
+                let mut timeout_ms = None;
+                for (k, v) in q {
+                    match k.as_str() {
+                        "api_key" | "token" => {}
+                        "function" if !v.trim().is_empty() => function = Some(v),
+                        "timeout_ms" => timeout_ms = v.parse::<u64>().ok(),
+                        _ => {
+                            params.insert(k, parse_query_param_value(&v));
+                        }
+                    }
+                }
+                execute_app_api_invoke(&st, &principal.0, &app, params, Vec::new(), function, timeout_ms).await
+            }
+        }
+    };
+
+    if let Some(allow) = st
+        .deploy
+        .cors_origin_for_app(&app.slug, req_origin.as_deref())
+    {
+        deploy::apply_cors_headers(resp.headers_mut(), &allow);
+    }
+    resp
+}
+
+async fn api_app_post(
+    State(st): State<Arc<AppState>>,
+    principal: Extension<Principal>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    raw_body: String,
+) -> Response {
+    let req_origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let Some(app) = st.deploy.get_app(&slug) else {
+        return api_err(StatusCode::NOT_FOUND, format!("App '{}' not found", slug));
+    };
+    if !app.enabled {
+        return api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("App '{}' is currently paused", app.slug),
+        );
+    }
+    if app.kind != AppKind::Api {
+        return api_err(
+            StatusCode::METHOD_NOT_ALLOWED,
+            format!("App '{}' is a UI app; open it with GET /apps/{}", app.slug, app.slug),
+        );
+    }
+    let client_ip = deploy::extract_client_ip(&headers);
+    if let Err(retry_after) = st
+        .deploy
+        .check_rate_limit(&app.slug, &client_ip, app.rate_limit_per_min)
+    {
+        let mut resp = rate_limited_response(retry_after);
+        if let Some(allow) = st
+            .deploy
+            .cors_origin_for_app(&app.slug, req_origin.as_deref())
+        {
+            deploy::apply_cors_headers(resp.headers_mut(), &allow);
+        }
+        return resp;
+    }
+
+    st.deploy.record_app_hit(&app.slug);
+
+    let mut resp = match parse_flexible_app_post_body(&raw_body, app.function.as_deref()) {
+        Ok((params, args, function, timeout_ms)) => {
+            execute_app_api_invoke(&st, &principal.0, &app, params, args, function, timeout_ms).await
+        }
+        Err(msg) => api_err(StatusCode::BAD_REQUEST, msg),
+    };
+
+    if let Some(allow) = st
+        .deploy
+        .cors_origin_for_app(&app.slug, req_origin.as_deref())
+    {
+        deploy::apply_cors_headers(resp.headers_mut(), &allow);
+    }
+    resp
+}
+
+// --- Deploy Apps Management API ---
+
+async fn api_deploy_list_apps(State(st): State<Arc<AppState>>) -> Response {
+    let apps = st.deploy.list_apps();
+    Json(json!({
+        "ok": true,
+        "auth_required": st.auth.is_enabled(),
+        "default_app": st.default_app,
+        "apps": apps,
+    }))
+    .into_response()
+}
+
+async fn api_deploy_get_app(
+    State(st): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+) -> Response {
+    match st.deploy.get_app(&slug) {
+        Some(app) => Json(json!({ "ok": true, "app": app })).into_response(),
+        None => api_err(StatusCode::NOT_FOUND, format!("App '{}' not found", slug)),
+    }
+}
+
+async fn api_deploy_create_app(
+    State(st): State<Arc<AppState>>,
+    Json(mut req): Json<CreateAppRequest>,
+) -> Response {
+    // Validate & canonicalize the target path against the workspace
+    match req.kind {
+        AppKind::Ui => match resolve_ui_file(&st.files, &req.target) {
+            Ok((rel, _)) => req.target = rel,
+            Err((status, msg)) => return api_err(status, msg),
+        },
+        AppKind::Api => match resolve_invocable_script(&st.files, &st.languages, &req.target) {
+            Ok((rel, _, _)) => req.target = rel,
+            Err((status, msg)) => return api_err(status, msg),
+        },
+    }
+    // Canonicalize any explicit allowed_scripts that resolve to existing scripts
+    let mut norm_scripts = Vec::with_capacity(req.allowed_scripts.len());
+    for s in req.allowed_scripts {
+        let t = s.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.contains('*') || t.ends_with('/') {
+            norm_scripts.push(t.to_string());
+        } else if let Ok((rel, _, _)) = resolve_invocable_script(&st.files, &st.languages, t) {
+            norm_scripts.push(rel);
+        } else {
+            norm_scripts.push(t.to_string());
+        }
+    }
+    req.allowed_scripts = norm_scripts;
+
+    match st.deploy.create_app(req) {
+        Ok(app) => Json(json!({ "ok": true, "app": app })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_deploy_update_app(
+    State(st): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    Json(mut req): Json<UpdateAppRequest>,
+) -> Response {
+    let existing = match st.deploy.get_app(&slug) {
+        Some(a) => a,
+        None => return api_err(StatusCode::NOT_FOUND, format!("App '{}' not found", slug)),
+    };
+    let effective_kind = req.kind.unwrap_or(existing.kind);
+    if let Some(ref target) = req.target {
+        match effective_kind {
+            AppKind::Ui => match resolve_ui_file(&st.files, target) {
+                Ok((rel, _)) => req.target = Some(rel),
+                Err((status, msg)) => return api_err(status, msg),
+            },
+            AppKind::Api => match resolve_invocable_script(&st.files, &st.languages, target) {
+                Ok((rel, _, _)) => req.target = Some(rel),
+                Err((status, msg)) => return api_err(status, msg),
+            },
+        }
+    }
+    if let Some(scripts) = req.allowed_scripts {
+        let mut norm_scripts = Vec::with_capacity(scripts.len());
+        for s in scripts {
+            let t = s.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if t.contains('*') || t.ends_with('/') {
+                norm_scripts.push(t.to_string());
+            } else if let Ok((rel, _, _)) = resolve_invocable_script(&st.files, &st.languages, t) {
+                norm_scripts.push(rel);
+            } else {
+                norm_scripts.push(t.to_string());
+            }
+        }
+        req.allowed_scripts = Some(norm_scripts);
+    }
+
+    match st.deploy.update_app(&slug, req) {
+        Ok(app) => Json(json!({ "ok": true, "app": app })).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_deploy_toggle_app(
+    State(st): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+) -> Response {
+    match st.deploy.toggle_app(&slug) {
+        Ok(app) => Json(json!({ "ok": true, "app": app })).into_response(),
+        Err(e) => api_err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn api_deploy_delete_app(
+    State(st): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+) -> Response {
+    match st.deploy.delete_app(&slug) {
+        Ok(removed) => Json(json!({ "ok": true, "removed": removed })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// --- Scoped API Keys Management API ---
+
+async fn api_access_list_keys(State(st): State<Arc<AppState>>) -> Response {
+    let keys = st.deploy.list_keys();
+    Json(json!({
+        "ok": true,
+        "auth_required": st.auth.is_enabled(),
+        "keys": keys,
+    }))
+    .into_response()
+}
+
+async fn api_access_create_key(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<CreateApiKeyRequest>,
+) -> Response {
+    match st.deploy.create_key(req) {
+        Ok(created) => Json(json!({
+            "ok": true,
+            "key": created.key,
+            "api_key": created.meta,
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_access_toggle_key(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match st.deploy.toggle_key(&id) {
+        Ok(meta) => Json(json!({ "ok": true, "api_key": meta })).into_response(),
+        Err(e) => api_err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn api_access_delete_key(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match st.deploy.delete_key(&id) {
+        Ok(removed) => Json(json!({ "ok": true, "removed": removed })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }

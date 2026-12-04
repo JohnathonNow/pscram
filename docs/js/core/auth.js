@@ -71,10 +71,12 @@ function applyCapabilityGating() {
   const canAi = hasCap("ai:use");
   const canSvcManage = hasCap("services:manage");
   const canSqlWrite = hasCap("sql:write");
+  const canAdmin = hasCap("admin:policy");
 
   setElementCapVisible("btn-open-secrets", canSecrets);
   setElementCapVisible("btn-open-schedules", canSchedules);
   setElementCapVisible("btn-open-jobs", canJobsOrSvc);
+  setElementCapVisible("btn-open-deploy", canAdmin);
   setElementCapVisible("btn-toggle-debug", canKernel);
   setElementCapVisible("btn-toggle-vars", canKernel);
   setElementCapVisible("ftb-debug", canKernel);
@@ -277,6 +279,7 @@ function applyDemoModeGating() {
     "btn-open-jobs",
     "btn-open-schedules",
     "btn-open-secrets",
+    "btn-open-deploy",
     "btn-open-permissions",
     "btn-toggle-debug",
     "ftb-debug",

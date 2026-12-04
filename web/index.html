@@ -66,6 +66,14 @@
           </svg>
           <span>Secrets</span>
         </button>
+        <button id="btn-open-deploy" class="toolbar-chip" title="Deploy Public/API-Key Apps, Routes &amp; Scoped API Keys">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="2" y1="12" x2="22" y2="12"/>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+          </svg>
+          <span>Deploy</span>
+        </button>
         <button id="btn-open-permissions" class="toolbar-chip" title="Permissions &amp; Access Policy">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -1109,6 +1117,94 @@
           <button type="submit" class="tb-btn primary">Save Secret</button>
         </form>
         <div id="secrets-list" class="manager-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Deploy & Access Control Modal (Mounted Apps + Scoped API Keys) -->
+  <div id="deploy-modal-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide-modal-card">
+      <div class="modal-header">
+        <div class="jobs-modal-head-left">
+          <h3>Deploy &amp; Access</h3>
+          <div class="tb-segmented" role="tablist">
+            <button id="deploy-tab-apps" type="button" class="tb-seg-btn active" data-deploy-tab="apps">Apps &amp; Routes (<span id="deploy-tab-apps-count">0</span>)</button>
+            <button id="deploy-tab-keys" type="button" class="tb-seg-btn" data-deploy-tab="keys">API Keys (<span id="deploy-tab-keys-count">0</span>)</button>
+          </div>
+        </div>
+        <div class="toolbar-group">
+          <a href="/apps" target="_blank" rel="noopener" class="tb-btn" style="height:26px;font-size:12px;text-decoration:none">Public Catalog &nearr;</a>
+          <button id="deploy-modal-close" type="button" class="icon-btn sm">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body manager-modal-body">
+        <div id="deploy-pane-apps" class="jobs-pane">
+          <p class="vault-hint">
+            Publish <code>.ui</code> apps or <code>.mini</code>/<code>.rs</code> API endpoints at clean <code>/apps/&lt;slug&gt;</code> routes.
+            With <code>--require-login</code> enabled, <strong>Public</strong> apps stay open anonymously (only allowlisted scripts &amp; services can be called), while <strong>API Key</strong> apps require a scoped <code>X-API-Key</code>.
+          </p>
+          <form id="deploy-app-form" class="deploy-grid-form">
+            <input id="deploy-slug" class="modal-input" type="text" placeholder="Slug (e.g. greeter)" required />
+            <input id="deploy-name" class="modal-input" type="text" placeholder="Display name (e.g. Public Greeter)" />
+            <select id="deploy-kind" class="tb-lang-select" style="height:32px">
+              <option value="ui">UI App (.ui)</option>
+              <option value="api">API Endpoint (.mini / .rs)</option>
+            </select>
+            <select id="deploy-visibility" class="tb-lang-select" style="height:32px">
+              <option value="public">Public (No Login)</option>
+              <option value="api_key">Scoped API Key</option>
+              <option value="private">Private (PAM Login)</option>
+            </select>
+            <input id="deploy-target" class="modal-input" type="text" placeholder="Target file (e.g. uis/greeter.ui or scripts/greet.mini)" required />
+            <input id="deploy-desc" class="modal-input" type="text" placeholder="Short description (optional)" />
+            <input id="deploy-allowed-scripts" class="modal-input" type="text" placeholder="Allowed scripts CSV for UI exec() (e.g. scripts/greet.mini)" />
+            <input id="deploy-allowed-services" class="modal-input" type="text" placeholder="Allowed services CSV for UI (e.g. taskboard)" />
+            <input id="deploy-cors" class="modal-input" type="text" placeholder="CORS origins CSV (e.g. https://johnwesthoff.com or *)" />
+            <input id="deploy-rate-limit" class="modal-input" type="number" min="1" placeholder="Rate limit req/min (optional)" />
+            <div class="deploy-checks-row">
+              <label class="tb-check-label"><input id="deploy-hide-chrome" type="checkbox" checked /><span>Hide workbench header</span></label>
+              <label class="tb-check-label"><input id="deploy-allow-get" type="checkbox" /><span>Allow GET invoke (API)</span></label>
+              <div style="flex:1"></div>
+              <button id="deploy-app-cancel" type="button" class="tb-btn hidden">Cancel Edit</button>
+              <button id="deploy-app-submit" type="submit" class="tb-btn primary">Deploy App</button>
+            </div>
+          </form>
+          <div id="deploy-apps-list" class="manager-list"></div>
+        </div>
+
+        <div id="deploy-pane-keys" class="jobs-pane hidden">
+          <p class="vault-hint">
+            Scoped API keys (<code>mlk_…</code>) are stored as SHA-256 hashes only in <code>.minilang-deploy.json</code>.
+            Pass via <code>X-API-Key: mlk_…</code>, <code>Authorization: Bearer mlk_…</code>, or <code>?api_key=mlk_…</code>.
+          </p>
+          <form id="apikey-create-form" class="deploy-grid-form">
+            <input id="apikey-name" class="modal-input" type="text" placeholder="Key name (e.g. Blog Frontend)" required />
+            <input id="apikey-scopes" class="modal-input" type="text" placeholder="Scopes CSV (e.g. app:greeter, invoke:scripts/greet.mini)" required />
+            <input id="apikey-expires" class="modal-input" type="number" min="1" max="3650" placeholder="Expires in days (optional)" />
+            <button type="submit" class="tb-btn primary">Create API Key</button>
+            <div class="deploy-scope-presets">
+              <span class="tb-meta">Quick scopes:</span>
+              <button type="button" class="scope-chip" data-scope="app:*">app:*</button>
+              <button type="button" class="scope-chip" data-scope="invoke:*">invoke:*</button>
+              <button type="button" class="scope-chip" data-scope="ui:*">ui:*</button>
+              <button type="button" class="scope-chip" data-scope="service:*">service:*</button>
+              <button type="button" class="scope-chip" data-scope="files:read">files:read</button>
+              <button type="button" class="scope-chip" data-scope="admin">admin</button>
+            </div>
+          </form>
+          <div id="apikey-created-banner" class="deploy-key-reveal hidden">
+            <div class="deploy-key-reveal-head">
+              <strong>Copy your new API key now — it will not be shown again:</strong>
+              <button id="apikey-dismiss-btn" type="button" class="icon-btn sm">&times;</button>
+            </div>
+            <div class="deploy-key-reveal-row">
+              <code id="apikey-created-value"></code>
+              <button id="apikey-copy-btn" type="button" class="tb-btn primary">Copy Key</button>
+              <button id="apikey-copy-curl-btn" type="button" class="tb-btn">Copy curl</button>
+            </div>
+          </div>
+          <div id="apikeys-list" class="manager-list"></div>
+        </div>
       </div>
     </div>
   </div>

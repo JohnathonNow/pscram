@@ -15,7 +15,7 @@ import {
   renderTabs,
   renderActiveWorkspace,
 } from "./viewers.js";
-import { launchBackgroundJobQuick, openSchedulesModal } from "./managers.js";
+import { launchBackgroundJobQuick, openSchedulesModal, openDeployModal } from "./managers.js";
 
 // --- File Browser ---
 function fileIconSvg(entry) {
@@ -488,6 +488,11 @@ function openFileContextMenu(x, y, entry, rowEl = null) {
           }
         },
       });
+      items.push({
+        label: "Deploy UI App...",
+        icon: CTX_ICONS.open,
+        action: () => openDeployModal("apps", { kind: "ui", target: entry.path }),
+      });
     }
     if (ext === "mini" || ext === "rs") {
       items.push({
@@ -504,6 +509,11 @@ function openFileContextMenu(x, y, entry, rowEl = null) {
         label: "Schedule Script...",
         icon: CTX_ICONS.refresh,
         action: () => openSchedulesModal(entry.path),
+      });
+      items.push({
+        label: "Deploy API Endpoint...",
+        icon: CTX_ICONS.open,
+        action: () => openDeployModal("apps", { kind: "api", target: entry.path }),
       });
     }
     items.push({ sep: true });

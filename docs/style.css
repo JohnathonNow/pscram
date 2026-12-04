@@ -3658,12 +3658,86 @@ html[data-theme="light"] .cluster-hint {
   font-weight: 600;
 }
 .status-pill.ok { background: rgba(74, 222, 128, 0.16); color: var(--accent-green); }
+.status-pill.warn { background: rgba(245, 158, 11, 0.18); color: #f59e0b; }
 .status-pill.err { background: rgba(248, 113, 113, 0.16); color: var(--accent-red); }
 .status-pill.paused { background: rgba(148, 163, 184, 0.16); color: var(--text-muted); }
 .status-pill.running {
   background: rgba(122, 162, 247, 0.2);
   color: var(--accent);
   animation: pulse 1.2s infinite;
+}
+
+/* Deploy & Access Manager */
+.deploy-grid-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.deploy-grid-form .modal-input {
+  margin: 0;
+}
+.deploy-checks-row {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+}
+.deploy-scope-presets {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.scope-chip {
+  border: 1px solid var(--border);
+  background: var(--bg-cell);
+  color: var(--text-secondary);
+  border-radius: 99px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+.scope-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.deploy-key-reveal {
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.08);
+  border-radius: 7px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.deploy-key-reveal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--accent-green);
+}
+.deploy-key-reveal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.deploy-key-reveal-row code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 6px 8px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 12px;
+  user-select: all;
 }
 
 /* Jobs & Sessions Manager */
