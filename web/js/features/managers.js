@@ -591,6 +591,246 @@ function closeSecretsModal() {
 
 
 // =========================================================================
+// Deploy & Access Control Modal (Mounted Apps & Scoped API Keys)
+// =========================================================================
+let deployActiveTab = "apps";
+let deployEditingSlug = null;
+let deployCachedApps = [];
+let latestCreatedApiKey = "";
+
+function splitCsvInput(raw) {
+  return String(raw || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function setDeployModalTab(tabName) {
+  deployActiveTab = tabName === "keys" ? "keys" : "apps";
+  const appsTab = document.getElementById("deploy-tab-apps");
+  const keysTab = document.getElementById("deploy-tab-keys");
+  const appsPane = document.getElementById("deploy-pane-apps");
+  const keysPane = document.getElementById("deploy-pane-keys");
+  appsTab?.classList.toggle("active", deployActiveTab === "apps");
+  keysTab?.classList.toggle("active", deployActiveTab === "keys");
+  appsPane?.classList.toggle("hidden", deployActiveTab !== "apps");
+  keysPane?.classList.toggle("hidden", deployActiveTab !== "keys");
+}
+
+function resetDeployAppForm() {
+  deployEditingSlug = null;
+  const form = document.getElementById("deploy-app-form");
+  if (form) form.reset();
+  const slugInp = document.getElementById("deploy-slug");
+  if (slugInp) slugInp.disabled = false;
+  const hideCb = document.getElementById("deploy-hide-chrome");
+  if (hideCb) hideCb.checked = true;
+  const submitBtn = document.getElementById("deploy-app-submit");
+  if (submitBtn) submitBtn.textContent = "Deploy App";
+  document.getElementById("deploy-app-cancel")?.classList.add("hidden");
+}
+
+function populateDeployFormForEdit(app) {
+  deployEditingSlug = app.slug;
+  const slugInp = document.getElementById("deploy-slug");
+  if (slugInp) {
+    slugInp.value = app.slug;
+    slugInp.disabled = true;
+  }
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val ?? "";
+  };
+  setVal("deploy-name", app.name || "");
+  setVal("deploy-kind", app.kind || "ui");
+  setVal("deploy-visibility", app.visibility || "private");
+  setVal("deploy-target", app.target || "");
+  setVal("deploy-desc", app.description || "");
+  setVal("deploy-allowed-scripts", (app.allowed_scripts || []).join(", "));
+  setVal("deploy-allowed-services", (app.allowed_services || []).join(", "));
+  setVal("deploy-cors", (app.cors_origins || []).join(", "));
+  setVal("deploy-rate-limit", app.rate_limit_per_min ? String(app.rate_limit_per_min) : "");
+  const hideCb = document.getElementById("deploy-hide-chrome");
+  if (hideCb) hideCb.checked = app.hide_workbench_chrome !== false;
+  const getCb = document.getElementById("deploy-allow-get");
+  if (getCb) getCb.checked = !!app.allow_get_invoke;
+  const submitBtn = document.getElementById("deploy-app-submit");
+  if (submitBtn) submitBtn.textContent = "Save Changes";
+  document.getElementById("deploy-app-cancel")?.classList.remove("hidden");
+}
+
+async function loadDeployApps() {
+  const listEl = document.getElementById("deploy-apps-list");
+  if (listEl) listEl.innerHTML = `<div class="log-empty">Loading deployed apps...</div>`;
+  try {
+    const data = await api("/api/deploy/apps");
+    const apps = data.apps || [];
+    deployCachedApps = apps;
+    const cntEl = document.getElementById("deploy-tab-apps-count");
+    if (cntEl) cntEl.textContent = String(apps.length);
+    if (!listEl) return;
+    if (!apps.length) {
+      listEl.innerHTML = `<div class="log-empty">No deployed apps yet. Fill out the form above or right-click any <code>.ui</code>, <code>.mini</code>, or <code>.rs</code> file in the sidebar to publish it at <code>/apps/&lt;slug&gt;</code>.</div>`;
+      return;
+    }
+    listEl.innerHTML = apps.map((a) => {
+      const visCls = !a.enabled
+        ? "paused"
+        : (a.visibility === "public" ? "ok" : (a.visibility === "api_key" ? "warn" : "paused"));
+      const visLabel = !a.enabled
+        ? "Paused"
+        : (a.visibility === "public" ? "Public" : (a.visibility === "api_key" ? "API Key" : "Private"));
+      const kindLabel = a.kind === "api" ? "API" : "UI";
+      const extras = [];
+      if (a.allowed_scripts?.length) extras.push(`scripts: ${a.allowed_scripts.join(", ")}`);
+      if (a.allowed_services?.length) extras.push(`services: ${a.allowed_services.join(", ")}`);
+      if (a.cors_origins?.length) extras.push(`CORS: ${a.cors_origins.join(", ")}`);
+      if (a.rate_limit_per_min) extras.push(`${a.rate_limit_per_min}/min`);
+      if (a.allow_get_invoke) extras.push("GET+POST");
+      const metaLine = `/apps/${a.slug} -> ${a.target} · ${a.hit_count || 0} hit${a.hit_count === 1 ? "" : "s"}${extras.length ? ` · ${extras.join(" · ")}` : ""}`;
+      return `
+        <div class="manager-item">
+          <div class="manager-item-main">
+            <div class="manager-item-title">
+              <span>${escapeHtml(a.name)}</span>
+              <span class="status-pill running">${escapeHtml(kindLabel)}</span>
+              <span class="status-pill ${visCls}">${escapeHtml(visLabel)}</span>
+            </div>
+            <div class="manager-item-sub" title="${escapeHtml(metaLine)}">${escapeHtml(metaLine)}</div>
+          </div>
+          <div class="manager-item-actions">
+            ${a.kind === "ui"
+              ? `<button type="button" class="tb-btn dep-act-open" data-slug="${escapeHtml(a.slug)}">Open</button>`
+              : `<button type="button" class="tb-btn dep-act-curl" data-slug="${escapeHtml(a.slug)}">curl</button>`}
+            <button type="button" class="tb-btn dep-act-url" data-slug="${escapeHtml(a.slug)}">URL</button>
+            <button type="button" class="tb-btn dep-act-edit" data-slug="${escapeHtml(a.slug)}">Edit</button>
+            <button type="button" class="tb-btn dep-act-toggle" data-slug="${escapeHtml(a.slug)}">${a.enabled ? "Pause" : "Enable"}</button>
+            <button type="button" class="tb-btn danger-hover dep-act-del" data-slug="${escapeHtml(a.slug)}">Delete</button>
+          </div>
+        </div>`;
+    }).join("");
+
+    listEl.querySelectorAll(".dep-act-open").forEach((b) => {
+      b.onclick = () => window.open(`/apps/${encodeURIComponent(b.dataset.slug)}`, "_blank", "noopener");
+    });
+    listEl.querySelectorAll(".dep-act-url").forEach((b) => {
+      b.onclick = () => {
+        const url = `${window.location.origin}/apps/${encodeURIComponent(b.dataset.slug)}`;
+        copyTextToClipboard(url, `Copied ${url}`);
+      };
+    });
+    listEl.querySelectorAll(".dep-act-curl").forEach((b) => {
+      b.onclick = () => {
+        const app = deployCachedApps.find((x) => x.slug === b.dataset.slug);
+        const url = `${window.location.origin}/apps/${encodeURIComponent(b.dataset.slug)}`;
+        const hdr = app && app.visibility === "api_key" ? ` -H "X-API-Key: YOUR_KEY"` : "";
+        const cmd = `curl -X POST${hdr} -H "Content-Type: application/json" -d '{"name":"World"}' ${url}`;
+        copyTextToClipboard(cmd, "Copied curl command");
+      };
+    });
+    listEl.querySelectorAll(".dep-act-edit").forEach((b) => {
+      b.onclick = () => {
+        const app = deployCachedApps.find((x) => x.slug === b.dataset.slug);
+        if (app) populateDeployFormForEdit(app);
+      };
+    });
+    listEl.querySelectorAll(".dep-act-toggle").forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/deploy/apps/${encodeURIComponent(b.dataset.slug)}/toggle`, { method: "POST" });
+        loadDeployApps();
+      };
+    });
+    listEl.querySelectorAll(".dep-act-del").forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/deploy/apps/${encodeURIComponent(b.dataset.slug)}`, { method: "DELETE" });
+        if (deployEditingSlug === b.dataset.slug) resetDeployAppForm();
+        toast(`Deleted app '${b.dataset.slug}'`, "info");
+        loadDeployApps();
+      };
+    });
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<div class="log-empty">Failed to load deployed apps: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function loadApiKeys() {
+  const listEl = document.getElementById("apikeys-list");
+  if (listEl) listEl.innerHTML = `<div class="log-empty">Loading API keys...</div>`;
+  try {
+    const data = await api("/api/access/keys");
+    const keys = data.keys || [];
+    const cntEl = document.getElementById("deploy-tab-keys-count");
+    if (cntEl) cntEl.textContent = String(keys.length);
+    if (!listEl) return;
+    if (!keys.length) {
+      listEl.innerHTML = `<div class="log-empty">No scoped API keys created yet. Create one above to grant non-interactive access to specific apps, scripts, or services.</div>`;
+      return;
+    }
+    listEl.innerHTML = keys.map((k) => {
+      const pillCls = k.expired ? "err" : (k.enabled ? "ok" : "paused");
+      const pillText = k.expired ? "Expired" : (k.enabled ? "Active" : "Paused");
+      const scopesText = (k.scopes || []).join(", ");
+      const sub = `${k.key_prefix} · scopes: ${scopesText} · ${k.use_count || 0} use${k.use_count === 1 ? "" : "s"}${k.expires_at ? ` · exp ${k.expires_at.slice(0, 10)}` : ""}`;
+      return `
+        <div class="manager-item">
+          <div class="manager-item-main">
+            <div class="manager-item-title">
+              <span>${escapeHtml(k.name)}</span>
+              <span class="status-pill ${pillCls}">${escapeHtml(pillText)}</span>
+            </div>
+            <div class="manager-item-sub" title="${escapeHtml(sub)}">${escapeHtml(sub)}</div>
+          </div>
+          <div class="manager-item-actions">
+            <button type="button" class="tb-btn key-act-toggle" data-id="${escapeHtml(k.id)}">${k.enabled ? "Pause" : "Enable"}</button>
+            <button type="button" class="tb-btn danger-hover key-act-del" data-id="${escapeHtml(k.id)}">Revoke</button>
+          </div>
+        </div>`;
+    }).join("");
+
+    listEl.querySelectorAll(".key-act-toggle").forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/access/keys/${encodeURIComponent(b.dataset.id)}/toggle`, { method: "POST" });
+        loadApiKeys();
+      };
+    });
+    listEl.querySelectorAll(".key-act-del").forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/access/keys/${encodeURIComponent(b.dataset.id)}`, { method: "DELETE" });
+        toast("Revoked API key", "info");
+        loadApiKeys();
+      };
+    });
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<div class="log-empty">Failed to load API keys: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function openDeployModal(tabName = "apps", prefill = null) {
+  setDeployModalTab(tabName);
+  document.getElementById("deploy-modal-overlay")?.classList.remove("hidden");
+  if (prefill && prefill.target) {
+    resetDeployAppForm();
+    const base = prefill.target.split("/").pop().replace(/\.[^.]+$/, "");
+    const slug = base.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+/, "") || "app";
+    const slugInp = document.getElementById("deploy-slug");
+    const nameInp = document.getElementById("deploy-name");
+    const kindSel = document.getElementById("deploy-kind");
+    const targetInp = document.getElementById("deploy-target");
+    if (slugInp) slugInp.value = slug;
+    if (nameInp) nameInp.value = base;
+    if (kindSel && prefill.kind) kindSel.value = prefill.kind;
+    if (targetInp) targetInp.value = prefill.target;
+  }
+  loadDeployApps();
+  loadApiKeys();
+}
+
+function closeDeployModal() {
+  document.getElementById("deploy-modal-overlay")?.classList.add("hidden");
+}
+
+
+// =========================================================================
 // Command Palette (Ctrl+Shift+P / Ctrl+P) & Find in Files (Ctrl+Shift+F) (#10)
 // =========================================================================
 let paletteItems = [];
@@ -611,6 +851,8 @@ function buildPaletteCommands() {
     { label: "Active Kernel Sessions", meta: "Manager", run: () => openJobsModal("sessions") },
     { label: "Scheduled Jobs & Webhooks", meta: "Manager", run: () => openSchedulesModal() },
     { label: "Encrypted Secrets Vault", meta: "Manager", run: () => openSecretsModal() },
+    { label: "Deploy & Access Manager (Apps & Routes)", meta: "Deploy", run: () => openDeployModal("apps") },
+    { label: "Scoped API Keys", meta: "Deploy", run: () => openDeployModal("keys") },
     { label: "Save Active Tab", meta: "Ctrl+S", run: () => saveActiveTab() },
     { label: "Notebook Checkpoints & History", meta: "Notebook", run: () => openCheckpointsModal() },
     { label: "Run All Cells", meta: "Notebook", run: () => runAllCells() },
@@ -994,6 +1236,130 @@ export function initManagers() {
     }
   });
 
+  // Deploy & Access Control Modal (Apps & Scoped API Keys)
+  document.getElementById("btn-open-deploy")?.addEventListener("click", () => openDeployModal("apps"));
+  document.getElementById("deploy-modal-close")?.addEventListener("click", closeDeployModal);
+  document.getElementById("deploy-modal-overlay")?.addEventListener("click", (e) => {
+    if (e.target.id === "deploy-modal-overlay") closeDeployModal();
+  });
+  document.getElementById("deploy-tab-apps")?.addEventListener("click", () => setDeployModalTab("apps"));
+  document.getElementById("deploy-tab-keys")?.addEventListener("click", () => setDeployModalTab("keys"));
+  document.getElementById("deploy-app-cancel")?.addEventListener("click", resetDeployAppForm);
+  document.getElementById("deploy-app-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const slug = document.getElementById("deploy-slug").value.trim().toLowerCase();
+    const name = document.getElementById("deploy-name").value.trim();
+    const kind = document.getElementById("deploy-kind").value;
+    const visibility = document.getElementById("deploy-visibility").value;
+    const target = document.getElementById("deploy-target").value.trim();
+    const description = document.getElementById("deploy-desc").value.trim();
+    const allowed_scripts = splitCsvInput(document.getElementById("deploy-allowed-scripts").value);
+    const allowed_services = splitCsvInput(document.getElementById("deploy-allowed-services").value);
+    const cors_origins = splitCsvInput(document.getElementById("deploy-cors").value);
+    const rlRaw = document.getElementById("deploy-rate-limit").value.trim();
+    const rate_limit_per_min = rlRaw ? Number(rlRaw) : null;
+    const hide_workbench_chrome = !!document.getElementById("deploy-hide-chrome")?.checked;
+    const allow_get_invoke = !!document.getElementById("deploy-allow-get")?.checked;
+
+    try {
+      if (deployEditingSlug) {
+        await api(`/api/deploy/apps/${encodeURIComponent(deployEditingSlug)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            name: name || slug,
+            description,
+            kind,
+            target,
+            visibility,
+            hide_workbench_chrome,
+            allowed_scripts,
+            allowed_services,
+            allow_get_invoke,
+            cors_origins,
+            rate_limit_per_min,
+          }),
+        });
+        toast(`Updated app '${deployEditingSlug}'`, "success");
+      } else {
+        await api("/api/deploy/apps", {
+          method: "POST",
+          body: JSON.stringify({
+            slug,
+            name: name || null,
+            description: description || null,
+            kind,
+            target,
+            visibility,
+            enabled: true,
+            hide_workbench_chrome,
+            allowed_scripts,
+            allowed_services,
+            allow_get_invoke,
+            cors_origins,
+            rate_limit_per_min,
+          }),
+        });
+        toast(`Deployed /apps/${slug}`, "success");
+      }
+      resetDeployAppForm();
+      loadDeployApps();
+    } catch (err) {
+      toast(`Deploy failed: ${err.message}`, "error");
+    }
+  });
+
+  document.querySelectorAll("#deploy-pane-keys .scope-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const inp = document.getElementById("apikey-scopes");
+      if (!inp) return;
+      const scope = chip.dataset.scope;
+      const cur = splitCsvInput(inp.value);
+      if (!cur.includes(scope)) cur.push(scope);
+      inp.value = cur.join(", ");
+    });
+  });
+
+  document.getElementById("apikey-create-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = document.getElementById("apikey-name").value.trim();
+    const scopes = splitCsvInput(document.getElementById("apikey-scopes").value);
+    const expRaw = document.getElementById("apikey-expires").value.trim();
+    const expires_in_days = expRaw ? Number(expRaw) : null;
+    try {
+      const res = await api("/api/access/keys", {
+        method: "POST",
+        body: JSON.stringify({ name, scopes, expires_in_days }),
+      });
+      latestCreatedApiKey = res.key || "";
+      const valEl = document.getElementById("apikey-created-value");
+      if (valEl) valEl.textContent = latestCreatedApiKey;
+      document.getElementById("apikey-created-banner")?.classList.remove("hidden");
+      document.getElementById("apikey-name").value = "";
+      document.getElementById("apikey-scopes").value = "";
+      document.getElementById("apikey-expires").value = "";
+      toast(`Created API key '${name}'`, "success");
+      loadApiKeys();
+    } catch (err) {
+      toast(`Failed to create API key: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("apikey-copy-btn")?.addEventListener("click", () => {
+    if (latestCreatedApiKey) copyTextToClipboard(latestCreatedApiKey, "Copied API key");
+  });
+  document.getElementById("apikey-copy-curl-btn")?.addEventListener("click", () => {
+    if (latestCreatedApiKey) {
+      copyTextToClipboard(
+        `curl -H "X-API-Key: ${latestCreatedApiKey}" ${window.location.origin}/apps`,
+        "Copied curl example"
+      );
+    }
+  });
+  document.getElementById("apikey-dismiss-btn")?.addEventListener("click", () => {
+    latestCreatedApiKey = "";
+    document.getElementById("apikey-created-banner")?.classList.add("hidden");
+  });
+
 
 
   document.getElementById("btn-command-palette")?.addEventListener("click", () => openCommandPalette());
@@ -1049,6 +1415,10 @@ export {
   loadSecretsList,
   openSecretsModal,
   closeSecretsModal,
+  loadDeployApps,
+  loadApiKeys,
+  openDeployModal,
+  closeDeployModal,
   buildPaletteCommands,
   updatePaletteList,
   renderPaletteItems,

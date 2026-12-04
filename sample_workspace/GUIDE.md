@@ -127,6 +127,7 @@ Run `minilang-notebook --help` to see all options. Common startup flags:
 | `--agy-bin <PATH>` | *(auto-detected)* | Explicit path to the `agy` CLI binary (can also be set via `MINILANG_AGY_BIN`) |
 | `--agy-model <MODEL>` | *(agy default)* | Default `--model` passed to `agy` for inline AI assistance |
 | `--agy-timeout <SECS>` | `120` | Timeout in seconds for inline `agy` requests (`10`–`600`) |
+| `--default-app <SLUG>` | *(none)* | Redirect unauthenticated `GET /` requests to `/apps/<SLUG>` (Workbench remains available at `/workbench` or `/?workbench=1`; also via `MINILANG_DEFAULT_APP`) |
 
 Additional environment variables:
 - `MINILANG_AUTH_SECRET`: HMAC signing secret when `--auth-secret` is omitted.
@@ -1333,6 +1334,20 @@ curl -s -X POST http://127.0.0.1:8888/invoke/greet \
   -H "Content-Type: application/json" \
   -d '{"params":{"name":{"type":"string","value":"Alice"}}}'
 ```
+
+### App Deployment Mode, Per-Route Public Access & Scoped API Keys
+
+When running with `--require-login` (for example on an on-prem server), the workbench, file APIs, secrets vault, and arbitrary script execution stay locked behind PAM login, while you can selectively publish individual `.ui` apps and `.mini`/`.rs` API endpoints from the **Deploy** toolbar button (persisted to `.minilang-deploy.json`):
+
+- **Mounted Apps (`/apps/<slug>` & public catalog `GET /apps`)**:
+  - **UI Apps (`kind: "ui"`)**: Serve any `.ui` file cleanly at `/apps/<slug>` (optionally hiding the workbench header via `hide_workbench_chrome`). Declare `allowed_scripts` and `allowed_services` so public/API-key visitors can only call explicitly allowlisted backend scripts (`exec()`) and service client ops (`status`, `events`, `send`, `call`) — never arbitrary workspace files or service lifecycle controls.
+  - **API Endpoints (`kind: "api"`)**: Serve any `.mini` or `.rs` script at `POST /apps/<slug>` (and optionally `GET /apps/<slug>?...` when `allow_get_invoke: true`). Accepts both **plain JSON** (`{"name":"Ada"}`) and **tagged JSON**, returns both `result` (tagged) and `data` (plain JSON), and supports per-app **CORS (`cors_origins`)** and **per-IP rate limiting (`rate_limit_per_min`)**.
+  - **Visibility tiers**: `"public"` (anonymous access), `"api_key"` (requires PAM login or a matching scoped API key), or `"private"` (PAM login or `admin` API key only).
+- **Scoped API Keys (`mlk_...`)**:
+  - Stored as SHA-256 hashes only; plaintext is revealed once on creation.
+  - Accepted via `X-API-Key: mlk_...`, `Authorization: Bearer mlk_...`, or `?api_key=mlk_...` (automatically forwarded by MiniJS `exec()` and `service::*` calls in deployed UIs).
+  - Supported scopes: `app:<slug|*>`, `invoke:<path|prefix*>`, `ui:<path|prefix*>`, `service:<name|*>`, `files:read`, and `admin`.
+- **Management Endpoints** (PAM or `admin` key): `GET/POST /api/deploy/apps`, `GET/PUT/DELETE /api/deploy/apps/:slug`, `POST /api/deploy/apps/:slug/toggle`, `GET/POST /api/access/keys`, `POST /api/access/keys/:id/toggle`, `DELETE /api/access/keys/:id`.
 
 ---
 

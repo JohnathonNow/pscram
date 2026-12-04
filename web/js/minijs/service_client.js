@@ -8,27 +8,49 @@ import {
   isNum, mlDeref, mlNumVal, mlToString, mlToTaggedJson, taggedJsonToMl,
 } from "./values.js";
 
+function getAppApiKey() {
+  try {
+    if (typeof window === "undefined") return null;
+    if (window.__PSCRAM_APP__ && window.__PSCRAM_APP__.apiKey) {
+      return String(window.__PSCRAM_APP__.apiKey);
+    }
+    const q = new URLSearchParams(window.location.search).get("api_key");
+    return q || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Shared authenticated fetch helper for MiniJS browser UIs (`exec` and `service::*`).
- * Automatically attaches Bearer tokens and retries once on HTTP 401 after refresh.
+ * Automatically attaches API key (when embedded in a deployed app) or Bearer tokens
+ * and retries once on HTTP 401 after refresh.
  */
 export async function vmAuthFetch(url, options = {}, retryOn401 = true) {
   const headers = { ...(options.headers || {}) };
+  const apiKey = getAppApiKey();
+  if (apiKey && !headers["X-API-Key"] && !headers["x-api-key"]) {
+    headers["X-API-Key"] = apiKey;
+  }
+  let hasPamTok = false;
   try {
     const tok = (typeof window !== "undefined" && window.MlnbAuth)
       ? await window.MlnbAuth.getAccessToken()
       : (typeof window !== "undefined" ? window.localStorage?.getItem("mlnb_access_token") : null);
-    if (tok) headers["Authorization"] = `Bearer ${tok}`;
+    if (tok && !headers["Authorization"]) {
+      headers["Authorization"] = `Bearer ${tok}`;
+      hasPamTok = true;
+    }
   } catch { /* ignore */ }
 
   const res = await fetch(url, { ...options, headers });
-  if (res.status === 401 && retryOn401) {
+  if (res.status === 401 && retryOn401 && !apiKey) {
     let refreshed = false;
     try {
+      const rt = typeof window !== "undefined" ? window.localStorage?.getItem("mlnb_refresh_token") : null;
       if (typeof window !== "undefined" && window.MlnbAuth) {
         refreshed = await window.MlnbAuth.refresh();
-      } else if (typeof window !== "undefined") {
-        const rt = window.localStorage?.getItem("mlnb_refresh_token");
+      } else if (typeof window !== "undefined" && (hasPamTok || rt)) {
         const rRes = await fetch("/api/auth/refresh", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -76,10 +98,15 @@ export function createServiceModule(vm) {
         return;
       }
       let qs = `client_id=${encodeURIComponent(vm.clientId)}`;
-      try {
-        const tok = window.localStorage?.getItem("mlnb_access_token");
-        if (tok) qs += `&token=${encodeURIComponent(tok)}`;
-      } catch { /* ignore */ }
+      const apiKey = getAppApiKey();
+      if (apiKey) {
+        qs += `&api_key=${encodeURIComponent(apiKey)}`;
+      } else {
+        try {
+          const tok = window.localStorage?.getItem("mlnb_access_token");
+          if (tok) qs += `&token=${encodeURIComponent(tok)}`;
+        } catch { /* ignore */ }
+      }
       const url = `/api/services/${encodeURIComponent(serviceName)}/events?${qs}`;
       const es = new EventSource(url);
       entry.es = es;

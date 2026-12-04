@@ -327,6 +327,79 @@ fn parse_tagged_array(
     Ok(out)
 }
 
+impl TaggedValue {
+    /// Convert arbitrary JSON (either explicit Tagged JSON `{ "type": ..., "value": ... }`
+    /// or plain JSON primitives/arrays/objects) into a `TaggedValue`.
+    pub fn from_json_auto(v: &serde_json::Value) -> Self {
+        if let serde_json::Value::Object(map) = v {
+            let is_tagged_shape = map.contains_key("type")
+                && map.len() <= 2
+                && map.keys().all(|k| k == "type" || k == "value");
+            if is_tagged_shape {
+                if let Ok(tv) = serde_json::from_value::<TaggedValue>(v.clone()) {
+                    return tv;
+                }
+            }
+        }
+        match v {
+            serde_json::Value::Null => TaggedValue::Nil,
+            serde_json::Value::Bool(b) => TaggedValue::Boolean(*b),
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    TaggedValue::Integer(i)
+                } else {
+                    TaggedValue::Real(n.as_f64().unwrap_or(0.0))
+                }
+            }
+            serde_json::Value::String(s) => TaggedValue::String(s.clone()),
+            serde_json::Value::Array(arr) => {
+                TaggedValue::List(arr.iter().map(Self::from_json_auto).collect())
+            }
+            serde_json::Value::Object(map) => TaggedValue::Map(
+                map.iter()
+                    .map(|(k, val)| (TaggedValue::String(k.clone()), Self::from_json_auto(val)))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Unwrap a `TaggedValue` into ergonomic plain JSON.
+    pub fn to_plain_json(&self) -> serde_json::Value {
+        match self {
+            TaggedValue::Nil => serde_json::Value::Null,
+            TaggedValue::Boolean(b) => serde_json::Value::Bool(*b),
+            TaggedValue::Integer(n) => serde_json::json!(n),
+            TaggedValue::Real(f) => serde_json::json!(f),
+            TaggedValue::String(s) | TaggedValue::Symbol(s) | TaggedValue::Uuid(s) => {
+                serde_json::Value::String(s.clone())
+            }
+            TaggedValue::TimeIso(iso) => serde_json::Value::String(iso.clone()),
+            TaggedValue::TimeEpoch(sec, nsec) => {
+                if *nsec == 0 {
+                    serde_json::json!(sec)
+                } else {
+                    serde_json::json!(*sec as f64 + (*nsec as f64) / 1_000_000_000.0)
+                }
+            }
+            TaggedValue::Bytes(b) => serde_json::Value::String(base64_encode(b)),
+            TaggedValue::List(xs) | TaggedValue::Tuple(xs) | TaggedValue::Set(xs) => {
+                serde_json::Value::Array(xs.iter().map(Self::to_plain_json).collect())
+            }
+            TaggedValue::Map(entries) => {
+                let mut obj = serde_json::Map::new();
+                for (k, v) in entries {
+                    let key_str = match k {
+                        TaggedValue::String(s) | TaggedValue::Symbol(s) => s.clone(),
+                        other => other.to_plain_json().to_string(),
+                    };
+                    obj.insert(key_str, v.to_plain_json());
+                }
+                serde_json::Value::Object(obj)
+            }
+        }
+    }
+}
+
 pub fn is_valid_ml_ident(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
