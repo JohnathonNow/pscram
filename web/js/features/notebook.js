@@ -1585,14 +1585,19 @@ export function initNotebook() {
 
   document.getElementById("btn-toggle-vars").onclick = () => {
     state.varsOpen = !state.varsOpen;
+    if (state.varsOpen && window.MlnbShell?.isMobile?.()) {
+      document.getElementById("sidebar")?.classList.add("hidden");
+    }
     document.getElementById("vars-drawer").classList.toggle("hidden", !state.varsOpen);
     document.getElementById("btn-toggle-vars").classList.toggle("active", state.varsOpen);
+    window.MlnbShell?.syncMobileBackdrop?.();
     if (state.varsOpen) refreshVariables();
   };
   document.getElementById("btn-close-vars").onclick = () => {
     state.varsOpen = false;
     document.getElementById("vars-drawer").classList.add("hidden");
     document.getElementById("btn-toggle-vars").classList.remove("active");
+    window.MlnbShell?.syncMobileBackdrop?.();
   };
   document.getElementById("btn-refresh-vars").onclick = refreshVariables;
 

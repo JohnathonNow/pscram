@@ -47,3 +47,8 @@ This builds the self-contained static bundle into `dist/`:
 python3 -m http.server -d dist 8080
 # Open http://127.0.0.1:8080/
 ```
+
+## GitHub Actions CI & Deployment
+
+- **`.github/workflows/ci.yml`**: Runs the full native Rust/Minilang/API/frontend JS + Playwright browser E2E test suite (`native-tests`) alongside the Emscripten WASM build, `node scripts/test-wasm-demo.mjs` verification, and static HTTP serving check (`wasm-tests`).
+- **`.github/workflows/deploy-wasm.yml`**: Builds and verifies `dist/` on pushes to `main` / `wasm-demo` (or manual `workflow_dispatch`) and force-pushes the contents of `dist/` (plus `.nojekyll`) directly to the root of a separate branch (`gh-pages` by default, configurable via the `target_branch` input).

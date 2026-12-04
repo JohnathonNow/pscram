@@ -18,6 +18,7 @@ import { renderFileDiagnostics } from "./editor_tools.js";
 import { mountClusterGraph } from "../viz/cluster.js";
 
 async function openPathInTab(relPath) {
+  window.MlnbShell?.closeMobileDrawers?.();
   const existing = state.tabs.find((t) => t.path === relPath);
   if (existing) {
     activateTab(existing.id);
@@ -1431,31 +1432,57 @@ export function initViewers() {
     }
   });
 
-  // Split Pane drag resizer
+  // Split Pane drag resizer (Pointer Events + touch + iframe-safe + double-click reset)
   const splitResizer = document.getElementById("split-resizer");
   const splitPane = document.getElementById("split-pane");
   if (splitResizer && splitPane) {
+    const SPLIT_STORAGE_KEY = "ml_split_width";
+    const applySplitWidth = (w, persist = false) => {
+      const maxW = Math.max(280, Math.floor(window.innerWidth * 0.65));
+      const clamped = Math.round(Math.max(240, Math.min(maxW, w)));
+      splitPane.style.width = `${clamped}px`;
+      if (persist) {
+        try { localStorage.setItem(SPLIT_STORAGE_KEY, String(clamped)); } catch { /* ignore */ }
+      }
+    };
+    const savedSplit = Number(localStorage.getItem(SPLIT_STORAGE_KEY));
+    if (Number.isFinite(savedSplit) && savedSplit >= 240) {
+      applySplitWidth(savedSplit, false);
+    }
+
     let draggingSplit = false;
-    splitResizer.addEventListener("mousedown", () => {
-      draggingSplit = true;
-      splitResizer.classList.add("dragging");
-      document.body.style.cursor = "col-resize";
-      const frame = document.getElementById("split-ui-frame");
-      if (frame) frame.style.pointerEvents = "none";
-    });
-    window.addEventListener("mousemove", (e) => {
-      if (!draggingSplit) return;
-      const rightEdge = window.innerWidth;
-      const w = Math.max(260, Math.min(window.innerWidth * 0.65, rightEdge - e.clientX));
-      splitPane.style.width = `${w}px`;
-    });
-    window.addEventListener("mouseup", () => {
+    let activePointerId = null;
+    const endSplitDrag = () => {
       if (!draggingSplit) return;
       draggingSplit = false;
       splitResizer.classList.remove("dragging");
-      document.body.style.cursor = "";
-      const frame = document.getElementById("split-ui-frame");
-      if (frame) frame.style.pointerEvents = "";
+      document.body.classList.remove("is-resizing");
+      if (activePointerId !== null) {
+        try { splitResizer.releasePointerCapture(activePointerId); } catch { /* ignore */ }
+        activePointerId = null;
+      }
+      if (splitPane.style.width) {
+        applySplitWidth(parseFloat(splitPane.style.width), true);
+      }
+    };
+
+    splitResizer.addEventListener("pointerdown", (e) => {
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === "mouse") return;
+      e.preventDefault();
+      draggingSplit = true;
+      activePointerId = e.pointerId;
+      splitResizer.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+      try { splitResizer.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    });
+    splitResizer.addEventListener("pointermove", (e) => {
+      if (!draggingSplit) return;
+      applySplitWidth(window.innerWidth - e.clientX, false);
+    });
+    splitResizer.addEventListener("pointerup", endSplitDrag);
+    splitResizer.addEventListener("pointercancel", endSplitDrag);
+    splitResizer.addEventListener("dblclick", () => {
+      applySplitWidth(Math.round(window.innerWidth * 0.42), true);
     });
   }
 }

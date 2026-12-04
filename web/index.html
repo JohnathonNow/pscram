@@ -135,6 +135,7 @@
 
     <!-- Main Workspace Body -->
     <div class="workspace-body">
+      <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop hidden" aria-hidden="true"></div>
       <!-- File Browser Sidebar -->
       <aside id="sidebar" class="sidebar">
         <div class="sidebar-header">
@@ -188,6 +189,7 @@
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
               </svg>
             </button>
+            <button id="btn-close-sidebar-mobile" class="icon-btn sm mobile-only-btn" title="Close Files Sidebar" aria-label="Close Files Sidebar">&times;</button>
           </div>
         </div>
 
@@ -222,7 +224,7 @@
       </aside>
 
       <!-- Sidebar Resize Handle -->
-      <div id="sidebar-resizer" class="resizer" title="Drag to resize sidebar"></div>
+      <div id="sidebar-resizer" class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0" title="Drag to resize sidebar (double-click to reset)"></div>
 
       <!-- Main Editor / Notebook Pane -->
       <main class="main-pane">
@@ -700,7 +702,7 @@
       </main>
 
       <!-- Split Pane Resize Handle & Side-by-Side Live Preview / File Pane -->
-      <div id="split-resizer" class="resizer hidden" title="Drag to resize split pane"></div>
+      <div id="split-resizer" class="resizer hidden" role="separator" aria-orientation="vertical" aria-label="Resize split preview pane" tabindex="0" title="Drag to resize split pane (double-click to reset)"></div>
       <aside id="split-pane" class="split-pane hidden">
         <div class="split-pane-header">
           <div class="split-pane-left">

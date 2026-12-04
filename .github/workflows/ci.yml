@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - gh-pages
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-tests:
+    name: Native Rust, Minilang & Browser E2E Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install native C/runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            libgc-dev \
+            uuid-dev \
+            libsqlite3-0 \
+            libcurl4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build static libminilang.a
+        run: make -C minilang -j"$(nproc)" lib/libminilang.a
+
+      - name: Setup Python and Playwright Chromium
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright and Chromium
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Build minilang-notebook
+        run: cargo build
+
+      - name: Run full Rust, Minilang, API, frontend JS & browser E2E test suite
+        env:
+          REQUIRE_BROWSER_E2E: "1"
+        run: cargo test -- --nocapture
+
+  wasm-tests:
+    name: Emscripten WASM Demo Build & Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build static WASM demo bundle
+        run: ./scripts/build-wasm-demo.sh
+
+      - name: Run WASM kernel, SQLite3, MiniJS UI & SSE verification suite
+        run: node scripts/test-wasm-demo.mjs
+
+      - name: Verify static HTTP serving of dist/
+        run: |
+          python3 - <<'PY'
+          import http.server, os, socketserver, threading, urllib.request
+
+          os.chdir("dist")
+
+          class QuietHandler(http.server.SimpleHTTPRequestHandler):
+              def log_message(self, *args):
+                  pass
+
+          httpd = socketserver.TCPServer(("127.0.0.1", 0), QuietHandler)
+          port = httpd.server_address[1]
+          threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+          paths = [
+              "/",
+              "/style.css",
+              "/js/main.js",
+              "/js/core/auth.js",
+              "/js/wasm/demo_backend.js",
+              "/js/wasm/cluster_math.js",
+              "/wasm/minilang_kernel.js",
+              "/wasm/minilang_kernel.wasm",
+              "/wasm/workspace_bundle.json",
+          ]
+          try:
+              for p in paths:
+                  with urllib.request.urlopen(f"http://127.0.0.1:{port}{p}") as r:
+                      body = r.read()
+                      assert r.status == 200, f"{p} returned {r.status}"
+                      if p == "/":
+                          assert b"__MLNB_WASM_DEMO__" in body
+                      print(f"200 {p} ({len(body)} bytes)")
+          finally:
+              httpd.shutdown()
+          PY

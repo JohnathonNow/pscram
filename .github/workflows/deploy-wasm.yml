@@ -1,0 +1,72 @@
+name: Deploy WASM Demo
+
+on:
+  push:
+    branches:
+      - main
+      - wasm-demo
+  workflow_dispatch:
+    inputs:
+      target_branch:
+        description: "Branch whose root will receive the built static WASM demo"
+        required: false
+        default: "gh-pages"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-wasm-${{ inputs.target_branch || 'gh-pages' }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build, Verify & Deploy Static WASM Demo
+    runs-on: ubuntu-latest
+    env:
+      TARGET_BRANCH: ${{ inputs.target_branch || 'gh-pages' }}
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build static WASM demo bundle into dist/
+        run: ./scripts/build-wasm-demo.sh
+
+      - name: Verify compiled WASM demo before deployment
+        run: node scripts/test-wasm-demo.mjs
+
+      - name: Prepare static site root artifacts
+        run: |
+          touch dist/.nojekyll
+          ls -la dist dist/wasm
+
+      - name: Deploy dist/ contents to root of target branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="$(git rev-parse --short HEAD)"
+          SOURCE_REF="${GITHUB_REF_NAME}"
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          cd dist
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "${TARGET_BRANCH}"
+          git add -A
+          git commit -m "Deploy static WASM demo from ${SOURCE_REF}@${SOURCE_SHA}"
+          git push --force "${REMOTE_URL}" "HEAD:refs/heads/${TARGET_BRANCH}"
